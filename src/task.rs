@@ -77,7 +77,25 @@ unsafe fn task_mut(handle: usize) -> &'static mut Task {
 }
 
 fn pop_ready() -> Option<usize> {
-    READY.lock().pop_front()
+    loop {
+        let handle = READY.lock().pop_front()?;
+        let finished = unsafe { task_ref(handle).finished };
+        if finished {
+            unsafe { free_finished(handle) };
+            continue;
+        }
+        return Some(handle);
+    }
+}
+
+unsafe fn free_finished(handle: usize) {
+    let task = {
+        let _guard = POOL_LOCK.lock();
+        let base = POOL.0.get() as *mut Option<Task>;
+        (*base.add(handle)).take().expect("finished task missing")
+    };
+    let layout = Layout::from_size_align(STACK_SIZE, 16).expect("task stack layout");
+    dealloc(task.stack, layout);
 }
 
 fn push_ready(handle: usize) {
@@ -209,13 +227,7 @@ unsafe fn finish_switch(last: u64) {
         }
         let handle = last as usize;
         if task_ref(handle).finished {
-            let task = {
-                let _guard = POOL_LOCK.lock();
-                let base = POOL.0.get() as *mut Option<Task>;
-                (*base.add(handle)).take().expect("finished task missing")
-            };
-            let layout = Layout::from_size_align(STACK_SIZE, 16).expect("task stack layout");
-            dealloc(task.stack, layout);
+            free_finished(handle);
         } else {
             push_ready(handle);
         }
