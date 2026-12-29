@@ -25,7 +25,7 @@ core::arch::global_asm!(
     "push rcx",
     "push r11",
     "push 0x23",
-    "mov rcx, qword ptr [rsp + 40]",
+    "mov rcx, qword ptr [rsp + 152]",
     "push rcx",
     "push rcx",
     "push rax",
