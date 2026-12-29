@@ -3,7 +3,10 @@ LIMINE_VERSION := v11.4.1
 
 .PHONY: build iso run clean
 
-build:
+user.elf: user/user.S
+	gcc -static -nostdlib -Ttext=0x400000 user/user.S -o user.elf
+
+build: user.elf
 	cargo build --release
 
 limine:
@@ -23,4 +26,4 @@ run: iso
 
 clean:
 	cargo clean
-	rm -rf iso_root segnis.iso limine
+	rm -rf iso_root segnis.iso limine user.elf
