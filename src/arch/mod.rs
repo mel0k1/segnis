@@ -1,9 +1,11 @@
 pub mod gdt;
 pub mod idt;
 pub mod keyboard;
+pub mod lapic;
 pub mod pic;
 pub mod pit;
 pub mod syscall;
+pub mod time;
 
 use core::arch::asm;
 use core::mem::size_of;

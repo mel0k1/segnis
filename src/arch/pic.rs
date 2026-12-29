@@ -46,3 +46,10 @@ pub fn end_of_interrupt() {
     let mut cmd = Port::new(MASTER_CMD);
     unsafe { cmd.write(0x20u8) };
 }
+
+pub fn mask_timer() {
+    interrupts::without_interrupts(|| unsafe {
+        let mut data = Port::new(MASTER_DATA);
+        data.write(0xfdu8);
+    });
+}

@@ -3,7 +3,8 @@ use spin::once::Once;
 use x86_64::registers::control::Cr2;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
-use crate::arch::{gdt, keyboard, pic, pit, qemu_exit};
+use crate::arch::{gdt, keyboard, lapic, pic, qemu_exit, time};
+use crate::task;
 
 static TABLE: Once<InterruptDescriptorTable> = Once::new();
 
@@ -27,8 +28,9 @@ pub fn init() {
                 .set_stack_index(gdt::DOUBLE_FAULT_IST_INDEX);
         }
         let vectors = table.slice_mut(0x20..=0x21);
-        vectors[0].set_handler_fn(timer_handler);
+        vectors[0].set_handler_fn(pit_timer_handler);
         vectors[1].set_handler_fn(keyboard_handler);
+        table.slice_mut(0x30..=0x30)[0].set_handler_fn(lapic_timer_handler);
         table
     });
     table_ref.load();
@@ -80,9 +82,15 @@ extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, code:
     qemu_exit(0);
 }
 
-extern "x86-interrupt" fn timer_handler(_frame: InterruptStackFrame) {
-    pit::tick();
+extern "x86-interrupt" fn pit_timer_handler(_frame: InterruptStackFrame) {
+    time::tick();
     pic::end_of_interrupt();
+}
+
+extern "x86-interrupt" fn lapic_timer_handler(_frame: InterruptStackFrame) {
+    time::tick();
+    lapic::end_of_interrupt();
+    task::schedule();
 }
 
 extern "x86-interrupt" fn keyboard_handler(_frame: InterruptStackFrame) {
