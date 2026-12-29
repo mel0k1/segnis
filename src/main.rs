@@ -8,6 +8,7 @@ mod mem;
 mod serial;
 mod task;
 mod tty;
+mod user;
 
 extern crate alloc;
 
@@ -45,6 +46,8 @@ static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 #[used]
 #[unsafe(link_section = ".requests_end_marker")]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
+
+static USER_ELF: &[u8] = include_bytes!("../user.elf");
 
 #[unsafe(no_mangle)]
 extern "C" fn _start() -> ! {
@@ -152,6 +155,13 @@ extern "C" fn _start() -> ! {
         task::spawn(task::worker_entry);
     }
     info!("tasks spawned");
+
+    let Some((entry, stack_top)) = user::load(USER_ELF, &mut mapper) else {
+        error!("user elf load failed");
+        arch::qemu_exit(0);
+    };
+    info!("user image {:#x} stack {:#x}", entry, stack_top);
+    task::spawn_user(entry, stack_top);
 
     arch::lapic::start_timer();
     arch::pic::mask_timer();

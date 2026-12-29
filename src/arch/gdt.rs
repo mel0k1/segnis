@@ -26,6 +26,7 @@ pub struct Selectors {
 struct LocalGdt {
     table: &'static GlobalDescriptorTable,
     selectors: Selectors,
+    tss: &'static mut TaskStateSegment,
 }
 
 struct Cell(UnsafeCell<Option<LocalGdt>>);
@@ -62,6 +63,14 @@ pub fn selectors(cpu: usize) -> Selectors {
     }
 }
 
+pub fn set_kernel_rsp(cpu: usize, rsp: u64) {
+    unsafe {
+        let slot = &mut *LOCALS[cpu].0.get();
+        let gdt = slot.as_mut().expect("gdt not initialized");
+        gdt.tss.privilege_stack_table[0] = VirtAddr::new(rsp);
+    }
+}
+
 fn build(cpu: usize) -> LocalGdt {
     unsafe {
         let df_stack = alloc(Layout::from_size_align(STACK_SIZE, 16).expect("df stack layout"));
@@ -75,8 +84,9 @@ fn build(cpu: usize) -> LocalGdt {
         let kernel_data = table.append(Descriptor::kernel_data_segment());
         let user_data = table.append(Descriptor::user_data_segment());
         let user_code = table.append(Descriptor::user_code_segment());
-        let tss_ref: &'static TaskStateSegment = tss;
-        let tss_selector = table.append(Descriptor::tss_segment(tss_ref));
+        let tss_selector = table.append(Descriptor::tss_segment_unchecked(
+            tss as *const TaskStateSegment,
+        ));
         let table: &'static GlobalDescriptorTable = Box::leak(Box::new(table));
         let selectors = Selectors {
             kernel_code,
@@ -90,6 +100,10 @@ fn build(cpu: usize) -> LocalGdt {
         debug_assert_eq!(selectors.kernel_data.0, 0x10);
         debug_assert_eq!(selectors.user_data.0, 0x18);
         debug_assert_eq!(selectors.user_code.0, 0x20);
-        LocalGdt { table, selectors }
+        LocalGdt {
+            table,
+            selectors,
+            tss,
+        }
     }
 }

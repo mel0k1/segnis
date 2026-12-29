@@ -8,7 +8,7 @@ use log::info;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
 
-use crate::arch::{lapic, percpu, time};
+use crate::arch::{gdt, lapic, percpu, time};
 
 const MAX_TASKS: usize = 32;
 const STACK_SIZE: usize = 32 * 1024;
@@ -49,6 +49,8 @@ struct Task {
     rsp: u64,
     stack: *mut u8,
     finished: bool,
+    user_rip: u64,
+    user_rsp: u64,
 }
 
 struct PoolCell(UnsafeCell<[Option<Task>; MAX_TASKS]>);
@@ -82,7 +84,7 @@ fn push_ready(handle: usize) {
     READY.lock().push_back(handle);
 }
 
-fn alloc_handle(entry: fn() -> !) -> Option<usize> {
+fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64) -> Option<usize> {
     interrupts::without_interrupts(|| {
         let _guard = POOL_LOCK.lock();
         unsafe {
@@ -95,6 +97,8 @@ fn alloc_handle(entry: fn() -> !) -> Option<usize> {
                 rsp,
                 stack,
                 finished: false,
+                user_rip,
+                user_rsp,
             });
             Some(handle)
         }
@@ -109,16 +113,14 @@ pub fn init() {
             rsp: 0,
             stack: core::ptr::null_mut(),
             finished: false,
+            user_rip: 0,
+            user_rsp: 0,
         });
     }
     percpu::by_cpu(0).sched.running = Some(0);
 }
 
-pub fn spawn(entry: fn() -> !) -> bool {
-    let Some(handle) = alloc_handle(entry) else {
-        log::error!("task pool exhausted");
-        return false;
-    };
+fn launch(handle: usize) -> bool {
     push_ready(handle);
     let online = percpu::online_cpus();
     let cpu = if online == 0 {
@@ -132,6 +134,22 @@ pub fn spawn(entry: fn() -> !) -> bool {
         lapic::send_ipi(target.lapic_id, lapic::RESCHEDULE_VECTOR);
     }
     true
+}
+
+pub fn spawn(entry: fn() -> !) -> bool {
+    let Some(handle) = alloc_handle(entry, 0, 0) else {
+        log::error!("task pool exhausted");
+        return false;
+    };
+    launch(handle)
+}
+
+pub fn spawn_user(user_rip: u64, user_rsp: u64) -> bool {
+    let Some(handle) = alloc_handle(user_task_entry, user_rip, user_rsp) else {
+        log::error!("task pool exhausted");
+        return false;
+    };
+    launch(handle)
 }
 
 fn build_stack(entry: fn() -> !, top: *mut u8) -> u64 {
@@ -169,6 +187,10 @@ pub fn schedule() {
             return;
         };
         let next_rsp = task_ref(next).rsp;
+        let next_stack = task_ref(next).stack;
+        if !next_stack.is_null() {
+            gdt::set_kernel_rsp(percpu::current().id, next_stack as u64 + STACK_SIZE as u64);
+        }
         let prev_handle = cur.unwrap_or(NO_TASK as usize);
         let prev_slot: *mut u64 = match cur {
             Some(handle) => &mut task_mut(handle).rsp,
@@ -225,6 +247,40 @@ extern "C" fn task_start(last: u64, entry: usize) -> ! {
     interrupts::enable();
     let entry: fn() -> ! = unsafe { core::mem::transmute(entry) };
     entry()
+}
+
+fn user_task_entry() -> ! {
+    let handle = percpu::current().sched.running.expect("user task handle");
+    let (rip, rsp) = unsafe {
+        let task = task_ref(handle);
+        (task.user_rip, task.user_rsp)
+    };
+    unsafe {
+        core::arch::asm!(
+            "push {ss}",
+            "push {rsp}",
+            "push {flags}",
+            "push {cs}",
+            "push {rip}",
+            "iretq",
+            ss = in(reg) (0x18u64 | 3),
+            rsp = in(reg) rsp,
+            flags = in(reg) 0x202u64,
+            cs = in(reg) (0x20u64 | 3),
+            rip = in(reg) rip,
+            options(noreturn)
+        );
+    }
+}
+
+pub fn exit_current(code: u64) -> ! {
+    info!("user exit {}", code);
+    let handle = percpu::current().sched.running.expect("exit task handle");
+    unsafe { task_mut(handle).finished = true };
+    schedule();
+    loop {
+        unsafe { asm!("hlt") }
+    }
 }
 
 pub fn worker_entry() -> ! {

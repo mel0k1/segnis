@@ -1,12 +1,18 @@
 use core::slice;
 
-use log::info;
 use x86_64::VirtAddr;
-use x86_64::registers::model_specific::{Efer, EferFlags, KernelGsBase, LStar, SFMask, Star};
+use x86_64::registers::control::Cr4;
+use x86_64::registers::control::Cr4Flags;
+use x86_64::registers::model_specific::{
+    Efer, EferFlags, GsBase, KernelGsBase, LStar, SFMask, Star,
+};
 use x86_64::registers::rflags::RFlags;
+use x86_64::structures::paging::Translate;
 
-use crate::arch::{gdt, percpu, qemu_exit};
+use crate::arch::{gdt, percpu};
+use crate::mem::paging;
 use crate::serial;
+use crate::task;
 
 core::arch::global_asm!(
     ".globl _sys_entry",
@@ -66,17 +72,26 @@ unsafe extern "C" {
 
 const SYSRET_FMASK: u64 = 0x0025_7fd5;
 const ENOSYS: i64 = -38;
+const EBADF: i64 = -9;
 const EFAULT: i64 = -14;
 const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
 pub fn init_local(cpu: usize) {
     unsafe {
-        Efer::update(|flags| *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS);
+        Efer::update(|flags| {
+            *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS | EferFlags::NO_EXECUTE_ENABLE;
+        });
+        Cr4::update(|flags| {
+            flags.remove(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION);
+        });
         let selectors = gdt::selectors(cpu);
         Star::write_raw(selectors.kernel_data.0, selectors.kernel_code.0);
         LStar::write(VirtAddr::from_ptr(_sys_entry as *const ()));
         SFMask::write(RFlags::from_bits_truncate(SYSRET_FMASK));
         KernelGsBase::write(VirtAddr::from_ptr(
+            percpu::by_cpu(cpu) as *const percpu::PerCpu
+        ));
+        GsBase::write(VirtAddr::from_ptr(
             percpu::by_cpu(cpu) as *const percpu::PerCpu
         ));
     }
@@ -95,31 +110,44 @@ extern "C" fn sys_dispatch(
     let _ = (a4, a5, a6);
     match sysno {
         1 => sys_write(a1, a2, a3),
+        39 => sys_getpid(),
         60 => sys_exit(a1),
         _ => ENOSYS,
     }
 }
 
-fn in_user_space(address: u64) -> bool {
-    address < USER_SPACE_END
+fn sys_getpid() -> i64 {
+    (percpu::current().sched.running.unwrap_or(0) + 1) as i64
+}
+
+fn sys_exit(code: u64) -> i64 {
+    task::exit_current(code)
 }
 
 fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
     if fd != 1 && fd != 2 {
-        return EFAULT;
+        return EBADF;
     }
     if count == 0 {
         return 0;
     }
-    if !in_user_space(buf) || !in_user_space(buf.wrapping_add(count - 1)) {
+    let Some(end) = buf.checked_add(count) else {
         return EFAULT;
+    };
+    if buf < 0x1000 || end > USER_SPACE_END {
+        return EFAULT;
+    }
+    let mapper = paging::init(paging::hhdm_offset());
+    let first = buf & !0xfff;
+    let last = (end - 1) & !0xfff;
+    let mut page = first;
+    while page <= last {
+        if mapper.translate_addr(VirtAddr::new(page)).is_none() {
+            return EFAULT;
+        }
+        page += 0x1000;
     }
     let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
     serial::write_bytes(bytes);
     count as i64
-}
-
-fn sys_exit(code: u64) -> i64 {
-    info!("exit({})", code);
-    qemu_exit((code & 0xff) as u8);
 }
