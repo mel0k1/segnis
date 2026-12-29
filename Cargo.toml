@@ -1,0 +1,27 @@
+[package]
+name = "segnis"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "segnis"
+path = "src/main.rs"
+
+[dependencies]
+limine = "0.6.5"
+x86_64 = { version = "0.15", features = ["abi_x86_interrupt"] }
+uart_16550 = "0.3"
+spin = "0.10"
+spinning_top = "0.3"
+talc = "5.0.0-beta.2"
+noto-sans-mono-bitmap = "0.2"
+log = "0.4"
+
+[profile.release]
+opt-level = 2
+lto = true
+overflow-checks = true
+
+[profile.dev]
+overflow-checks = true
