@@ -7,7 +7,7 @@ build:
 	cargo build --release
 
 limine:
-	test -d limine || git clone https://github.com/limine-bootloader/limine.git --branch=$(LIMINE_VERSION)-binary --depth=1 limine
+	test -f limine/limine || { git clone https://github.com/limine-bootloader/limine.git --branch=$(LIMINE_VERSION)-binary --depth=1 limine; $(MAKE) -C limine limine; }
 
 iso: build limine
 	mkdir -p iso_root/boot/kernel iso_root/boot/limine iso_root/EFI/BOOT
