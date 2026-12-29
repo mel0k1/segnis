@@ -108,6 +108,14 @@ extern "C" fn sys_dispatch(
     a6: u64,
 ) -> i64 {
     let _ = (a4, a5, a6);
+    log::info!(
+        "syscall {} cpu {} ({:#x}, {:#x}, {:#x})",
+        sysno,
+        percpu::current().id,
+        a1,
+        a2,
+        a3
+    );
     match sysno {
         1 => sys_write(a1, a2, a3),
         39 => sys_getpid(),
