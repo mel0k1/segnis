@@ -41,6 +41,7 @@ fn build_once() {
         vectors[0].set_handler_fn(pit_timer_handler);
         vectors[1].set_handler_fn(keyboard_handler);
         table.slice_mut(0x30..=0x30)[0].set_handler_fn(lapic_timer_handler);
+        table.slice_mut(0x40..=0x40)[0].set_handler_fn(ipi_reschedule_handler);
         table
     });
 }
@@ -98,6 +99,11 @@ extern "x86-interrupt" fn pit_timer_handler(_frame: InterruptStackFrame) {
 
 extern "x86-interrupt" fn lapic_timer_handler(_frame: InterruptStackFrame) {
     time::tick();
+    lapic::end_of_interrupt();
+    task::schedule();
+}
+
+extern "x86-interrupt" fn ipi_reschedule_handler(_frame: InterruptStackFrame) {
     lapic::end_of_interrupt();
     task::schedule();
 }

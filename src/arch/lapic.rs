@@ -25,11 +25,18 @@ const LVT_MASK: u32 = 1 << 16;
 const LVT_PERIODIC: u32 = 1 << 17;
 const OFF_SVR: u32 = 0xf0;
 const OFF_EOI: u32 = 0xb0;
+const OFF_ICR_LOW: u32 = 0x300;
+const OFF_ICR_HIGH: u32 = 0x310;
 const OFF_LVT_TIMER: u32 = 0x320;
 const OFF_INITIAL_COUNT: u32 = 0x380;
 const OFF_CURRENT_COUNT: u32 = 0x390;
 const OFF_DIVIDE: u32 = 0x3e0;
+const ICR_DELIVERY_PENDING: u32 = 1 << 12;
+const ICR_LEVEL_ASSERT: u32 = 1 << 14;
+const X2APIC_ICR_MSR: u32 = 0x830;
 const CALIBRATION_TICKS: u64 = 10;
+
+pub const RESCHEDULE_VECTOR: u8 = 0x40;
 
 enum Backend {
     XApic(VirtAddr),
@@ -143,4 +150,23 @@ pub fn start_timer() {
 
 pub fn end_of_interrupt() {
     write_reg(OFF_EOI, 0);
+}
+
+pub fn send_ipi(dest_lapic_id: u32, vector: u8) {
+    match backend() {
+        Backend::XApic(_) => {
+            while read_reg(OFF_ICR_LOW) & ICR_DELIVERY_PENDING != 0 {
+                spin_loop();
+            }
+            write_reg(OFF_ICR_HIGH, dest_lapic_id << 24);
+            write_reg(OFF_ICR_LOW, vector as u32 | ICR_LEVEL_ASSERT);
+        }
+        Backend::X2Apic => {
+            while read_reg(OFF_ICR_LOW) & ICR_DELIVERY_PENDING != 0 {
+                spin_loop();
+            }
+            let command = ((dest_lapic_id as u64) << 32) | vector as u64;
+            unsafe { Msr::new(X2APIC_ICR_MSR).write(command) };
+        }
+    }
 }
