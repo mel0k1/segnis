@@ -89,13 +89,15 @@ fn pop_ready() -> Option<usize> {
 }
 
 unsafe fn free_finished(handle: usize) {
-    let task = {
-        let _guard = POOL_LOCK.lock();
-        let base = POOL.0.get() as *mut Option<Task>;
-        (*base.add(handle)).take().expect("finished task missing")
-    };
-    let layout = Layout::from_size_align(STACK_SIZE, 16).expect("task stack layout");
-    dealloc(task.stack, layout);
+    unsafe {
+        let task = {
+            let _guard = POOL_LOCK.lock();
+            let base = POOL.0.get() as *mut Option<Task>;
+            (*base.add(handle)).take().expect("finished task missing")
+        };
+        let layout = Layout::from_size_align(STACK_SIZE, 16).expect("task stack layout");
+        dealloc(task.stack, layout);
+    }
 }
 
 fn push_ready(handle: usize) {
