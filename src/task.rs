@@ -28,10 +28,15 @@ core::arch::global_asm!(
     "pop rbx",
     "pop rbp",
     "ret",
+    ".globl _task_trampoline",
+    "_task_trampoline:",
+    "sti",
+    "jmp r12",
 );
 
 unsafe extern "C" {
     fn _switch_stacks(prev_rsp: *mut u64, next_rsp: u64);
+    fn _task_trampoline();
 }
 
 struct Task {
@@ -88,13 +93,24 @@ pub fn spawn(entry: fn() -> !) -> bool {
 fn build_stack(entry: fn() -> !, top: *mut u8) -> u64 {
     unsafe {
         let entry_addr = entry as *const () as usize as u64;
+        let trampoline = _task_trampoline as *const () as usize as u64;
         let mut sp = top.cast::<u64>();
         sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(trampoline);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
         sp.write(entry_addr);
-        for _ in 0..6 {
-            sp = sp.sub(1);
-            sp.write(0);
-        }
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
         sp as u64
     }
 }
