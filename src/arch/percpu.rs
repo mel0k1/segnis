@@ -4,10 +4,22 @@ use alloc::alloc::{Layout, alloc};
 use x86_64::VirtAddr;
 use x86_64::registers::model_specific::KernelGsBase;
 
-use crate::task::SchedSlots;
-
 pub const MAX_CPUS: usize = 8;
 const KERNEL_STACK_SIZE: usize = 65536;
+
+pub struct SchedSlots {
+    pub running: Option<usize>,
+    pub orphan_rsp: u64,
+}
+
+impl SchedSlots {
+    pub const fn new() -> Self {
+        Self {
+            running: None,
+            orphan_rsp: 0,
+        }
+    }
+}
 
 #[repr(C)]
 pub struct PerCpu {
@@ -15,6 +27,7 @@ pub struct PerCpu {
     pub kernel_rsp: u64,
     pub id: usize,
     pub lapic_id: u32,
+    pub online: bool,
     pub sched: SchedSlots,
     kernel_stack: *mut u8,
 }
@@ -26,6 +39,7 @@ impl PerCpu {
             kernel_rsp: 0,
             id: 0,
             lapic_id: 0,
+            online: false,
             sched: SchedSlots::new(),
             kernel_stack: core::ptr::null_mut(),
         }
@@ -50,7 +64,6 @@ pub fn setup(cpu: usize, lapic_id: u32) -> bool {
     percpu.kernel_rsp = unsafe { stack.add(KERNEL_STACK_SIZE) } as u64;
     percpu.id = cpu;
     percpu.lapic_id = lapic_id;
-    percpu.sched.init_main();
     true
 }
 
@@ -65,4 +78,11 @@ pub fn current() -> &'static mut PerCpu {
 
 pub fn init_local(cpu: usize) {
     KernelGsBase::write(VirtAddr::from_ptr(by_cpu(cpu) as *const PerCpu));
+}
+
+pub fn online_cpus() -> usize {
+    unsafe {
+        let base = CPUS[0].0.get() as *const PerCpu;
+        (0..MAX_CPUS).filter(|&i| (*base.add(i)).online).count()
+    }
 }
