@@ -6,6 +6,10 @@ use x86_64::{PhysAddr, VirtAddr};
 
 static HHDM: AtomicU64 = AtomicU64::new(0);
 
+pub fn hhdm_offset() -> u64 {
+    HHDM.load(Ordering::Relaxed)
+}
+
 pub fn init(offset: u64) -> OffsetPageTable<'static> {
     HHDM.store(offset, Ordering::Relaxed);
     let (frame, _) = Cr3::read();
