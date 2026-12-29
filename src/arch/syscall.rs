@@ -35,6 +35,8 @@ core::arch::global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    "mov al, 69",
+    "out 0x3f8, al",
     "mov rdi, qword ptr [rsp + 112]",
     "mov rsi, qword ptr [rsp + 80]",
     "mov rdx, qword ptr [rsp + 88]",
@@ -46,6 +48,8 @@ core::arch::global_asm!(
     "call sys_dispatch",
     "add rsp, 8",
     "mov qword ptr [rsp + 112], rax",
+    "mov al, 82",
+    "out 0x3f8, al",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -63,6 +67,8 @@ core::arch::global_asm!(
     "pop rax",
     "mov rsp, gs:0",
     "swapgs",
+    "mov al, 88",
+    "out 0x3f8, al",
     "sysret",
 );
 
