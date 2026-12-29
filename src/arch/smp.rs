@@ -29,7 +29,6 @@ pub fn bringup() {
             break;
         }
         percpu::setup(cpu, mp.lapic_id);
-        task::spawn_on(cpu, task::ap_worker);
         mp.bootstrap(ap_entry, cpu as u64);
         info!("smp: waking cpu {} lapic {}", cpu, mp.lapic_id);
         cpu += 1;
@@ -47,6 +46,7 @@ unsafe extern "C" fn ap_entry(mp: &MpInfo) -> ! {
     syscall::init_local(cpu);
     lapic::start_timer();
     let percpu = percpu::current();
+    percpu.online = true;
     info!("cpu {} online lapic {}", percpu.id, percpu.lapic_id);
     task::idle()
 }

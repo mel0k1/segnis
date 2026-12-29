@@ -82,6 +82,8 @@ extern "C" fn _start() -> ! {
     }
 
     arch::percpu::setup(0, 0);
+    arch::percpu::by_cpu(0).online = true;
+    task::init();
     arch::gdt::init(0);
     arch::syscall::init_local(0);
     info!("percpu ok");
@@ -143,18 +145,20 @@ extern "C" fn _start() -> ! {
 
     arch::lapic::calibrate();
 
-    task::spawn_on(0, task::worker_a);
-    task::spawn_on(0, task::worker_b);
-
     arch::smp::bringup();
     info!("smp ok");
+
+    for _ in 0..6 {
+        task::spawn(task::worker_entry);
+    }
+    info!("tasks spawned");
 
     arch::lapic::start_timer();
     arch::pic::mask_timer();
     info!("lapic timer ok");
 
     x86_64::instructions::interrupts::enable();
-    arch::time::sleep_ticks(30);
+    arch::time::sleep_ticks(60);
     info!("main awake, ticks {}", arch::time::ticks());
 
     tty::write_str("boot ok\n");
