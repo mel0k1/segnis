@@ -76,8 +76,8 @@ pub fn parse(rsdp_address: usize, physical: bool) {
         error!("madt: no rsdp address");
         return;
     }
+    let mut mapper = paging::init(paging::hhdm_offset());
     let mode = if physical {
-        let mut mapper = paging::init(paging::hhdm_offset());
         Mode::Physical(&mut mapper)
     } else {
         Mode::Virtual
