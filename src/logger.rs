@@ -47,9 +47,9 @@ impl log::Log for Logger {
 
     fn log(&self, record: &Record) {
         let mut buffer = Buffer::new();
-        let _ = write!(
+        let _ = writeln!(
             buffer,
-            "[{:>5}] {}: {}\n",
+            "[{:>5}] {}: {}",
             record.level(),
             record.target(),
             record.args()
