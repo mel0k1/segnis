@@ -1,4 +1,3 @@
-use core::cell::UnsafeCell;
 use core::slice;
 
 use log::info;
@@ -6,7 +5,7 @@ use x86_64::VirtAddr;
 use x86_64::registers::model_specific::{Efer, EferFlags, KernelGsBase, LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
 
-use crate::arch::{STACK_SIZE, Stack, gdt, qemu_exit, stack_top};
+use crate::arch::{gdt, percpu, qemu_exit};
 use crate::serial;
 
 core::arch::global_asm!(
@@ -70,32 +69,16 @@ const ENOSYS: i64 = -38;
 const EFAULT: i64 = -14;
 const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
-static KERNEL_STACK: Stack<STACK_SIZE> = Stack([0; STACK_SIZE]);
-
-#[allow(dead_code)]
-struct PerCpuData {
-    user_rsp: u64,
-    kernel_rsp: u64,
-}
-
-struct PerCpu(UnsafeCell<PerCpuData>);
-
-unsafe impl Sync for PerCpu {}
-
-static PER_CPU: PerCpu = PerCpu(UnsafeCell::new(PerCpuData {
-    user_rsp: 0,
-    kernel_rsp: 0,
-}));
-
-pub fn init() {
+pub fn init_local() {
     unsafe {
-        (*PER_CPU.0.get()).kernel_rsp = stack_top(&KERNEL_STACK).as_u64();
         Efer::update(|flags| *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS);
         let selectors = gdt::selectors();
         Star::write_raw(selectors.kernel_data.0, selectors.kernel_code.0);
         LStar::write(VirtAddr::from_ptr(_sys_entry as *const ()));
         SFMask::write(RFlags::from_bits_truncate(SYSRET_FMASK));
-        KernelGsBase::write(VirtAddr::from_ptr(&PER_CPU));
+        KernelGsBase::write(VirtAddr::from_ptr(
+            percpu::current() as *const percpu::PerCpu
+        ));
     }
 }
 

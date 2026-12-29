@@ -2,8 +2,11 @@ pub mod gdt;
 pub mod idt;
 pub mod keyboard;
 pub mod lapic;
+pub mod madt;
+pub mod percpu;
 pub mod pic;
 pub mod pit;
+pub mod smp;
 pub mod syscall;
 pub mod time;
 
