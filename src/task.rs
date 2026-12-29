@@ -147,14 +147,6 @@ pub fn schedule() {
     interrupts::without_interrupts(|| unsafe {
         let slots = &mut *SLOTS.0.get();
         reap_finished(slots);
-        let ready = slots
-            .tasks
-            .iter()
-            .filter(|task| task.as_ref().is_some_and(|task| !task.finished))
-            .count();
-        if ready <= 1 {
-            return;
-        }
         let prev = slots.current;
         let Some(next) = pick_next(slots) else {
             return;
