@@ -14,6 +14,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           components: rustfmt, clippy
+      - run: gcc -static -nostdlib -Ttext=0x400000 user/user.S -o user.elf
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
 

@@ -30,6 +30,7 @@ pub fn load(image: &'static [u8], mapper: &mut OffsetPageTable) -> Option<(u64, 
         if ph.p_flags & PF_X != 0 {
             flags.remove(PageTableFlags::NO_EXECUTE);
         }
+        let copy_flags = flags | PageTableFlags::WRITABLE;
         let vstart = ph.p_vaddr & !0xfff;
         let vend = (ph.p_vaddr + ph.p_memsz + 0xfff) & !0xfff;
         let mut page = vstart;
@@ -38,12 +39,23 @@ pub fn load(image: &'static [u8], mapper: &mut OffsetPageTable) -> Option<(u64, 
             let page_handle = Page::<Size4KiB>::containing_address(VirtAddr::new(page));
             unsafe {
                 mapper
-                    .map_to(page_handle, frame, flags, &mut Adapter)
+                    .map_to(page_handle, frame, copy_flags, &mut Adapter)
                     .expect("user map")
                     .flush();
             }
             fill_page(image, ph, page);
             page += 0x1000;
+        }
+        if !flags.contains(PageTableFlags::WRITABLE) {
+            for page in (vstart..vend).step_by(0x1000) {
+                let page_handle = Page::<Size4KiB>::containing_address(VirtAddr::new(page));
+                unsafe {
+                    mapper
+                        .update_flags(page_handle, flags)
+                        .expect("user protect")
+                        .flush();
+                }
+            }
         }
     }
     let frame = frame::alloc()?;
