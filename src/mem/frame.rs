@@ -5,11 +5,19 @@ use log::info;
 use spin::Mutex;
 use x86_64::PhysAddr;
 use x86_64::instructions::interrupts;
-use x86_64::structures::paging::{PhysFrame, Size4KiB};
+use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
 
 const FRAME_BYTES: u64 = 4096;
 const MAX_REGIONS: usize = 32;
 const MAX_FREE: usize = 4096;
+
+pub struct Adapter;
+
+unsafe impl FrameAllocator<Size4KiB> for Adapter {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        alloc()
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Region {

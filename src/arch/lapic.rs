@@ -8,10 +8,11 @@ use x86_64::VirtAddr;
 use x86_64::instructions::interrupts;
 use x86_64::registers::model_specific::Msr;
 use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTableFlags, PhysFrame, Size4KiB, Translate,
+    Mapper, OffsetPageTable, Page, PageTableFlags, PhysFrame, Size4KiB, Translate,
 };
 
 use crate::arch::time::{TICK_HZ, ticks};
+use crate::mem::frame::Adapter;
 
 const APIC_BASE_MSR: u32 = 0x1b;
 const LAPIC_VIRT: u64 = 0xffff_c000_0000_0000;
@@ -37,14 +38,6 @@ enum Backend {
 
 static BACKEND: Once<Backend> = Once::new();
 static TIMER_RELOAD: AtomicU64 = AtomicU64::new(0);
-
-struct FrameAllocAdapter;
-
-unsafe impl FrameAllocator<Size4KiB> for FrameAllocAdapter {
-    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
-        crate::mem::frame::alloc()
-    }
-}
 
 fn backend() -> &'static Backend {
     BACKEND.get().expect("lapic not initialized")
@@ -97,7 +90,7 @@ pub fn init_local(mapper: &mut OffsetPageTable) {
                 | PageTableFlags::NO_CACHE;
             unsafe {
                 mapper
-                    .map_to(page, frame, flags, &mut FrameAllocAdapter)
+                    .map_to(page, frame, flags, &mut Adapter)
                     .expect("lapic map")
                     .flush();
             }
