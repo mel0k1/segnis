@@ -47,6 +47,8 @@ jobs:
           for n in 1 2 3 4 5 6; do
             grep -q "task $n done" serial.log || { echo "task $n never finished"; exit 1; }
           done
+          grep -q "hello from userspace" serial.log || { echo "userspace hello missing"; exit 1; }
+          grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
