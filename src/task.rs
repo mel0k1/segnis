@@ -200,6 +200,12 @@ pub fn schedule() {
         if next_rsp == 0 {
             log::error!("schedule: task {} has null rsp", next);
         }
+        info!(
+            "sw cpu {} {} -> {}",
+            percpu::current().id,
+            cur.map_or(NO_TASK as usize, |h| h),
+            next
+        );
         let last = _switch_stacks(prev_slot, next_rsp, prev_handle as u64);
         finish_switch(last);
     });
