@@ -3,7 +3,7 @@ use spin::once::Once;
 use x86_64::registers::control::Cr2;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
-use crate::arch::{gdt, keyboard, lapic, pic, qemu_exit, time};
+use crate::arch::{gdt, keyboard, lapic, percpu, pic, qemu_exit, time};
 use crate::task;
 
 static TABLE: Once<InterruptDescriptorTable> = Once::new();
