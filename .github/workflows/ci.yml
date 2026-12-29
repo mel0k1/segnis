@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v3
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --release -- -D warnings
+
+  boot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v3
+      - run: sudo apt-get update && sudo apt-get install -y xorriso qemu-system-x86
+      - run: make iso
+      - name: smoke test
+        run: |
+          set +e
+          timeout 300 qemu-system-x86_64 -M q35 -m 512M -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -cdrom segnis.iso
+          code=$?
+          cat serial.log
+          set -e
+          if [ "$code" -ne 33 ]; then echo "unexpected qemu exit code $code"; exit 1; fi
+          grep -q "boot ok" serial.log || { echo "boot ok marker missing"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: segnis.iso
+          path: segnis.iso
