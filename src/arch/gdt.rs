@@ -31,6 +31,25 @@ pub fn selectors() -> &'static Selectors {
 }
 
 pub fn init() {
+    build_once();
+    load_local();
+}
+
+pub fn load_local() {
+    build_once();
+    let table_ref = TABLE.get().expect("gdt missing");
+    let selectors = SELECTORS.get().expect("selectors missing");
+    table_ref.load();
+    unsafe {
+        load_tss(selectors.tss);
+        CS::set_reg(selectors.kernel_code);
+        SS::set_reg(selectors.kernel_data);
+        DS::set_reg(selectors.kernel_data);
+        ES::set_reg(selectors.kernel_data);
+    }
+}
+
+fn build_once() {
     if TABLE.is_completed() {
         return;
     }
@@ -42,7 +61,7 @@ pub fn init() {
     });
 
     let mut selectors = None;
-    let table_ref = TABLE.call_once(|| {
+    TABLE.call_once(|| {
         let mut table = GlobalDescriptorTable::new();
         let kernel_code = table.append(Descriptor::kernel_code_segment());
         let kernel_data = table.append(Descriptor::kernel_data_segment());
@@ -60,15 +79,6 @@ pub fn init() {
     });
     let selectors = selectors.expect("selectors built");
     SELECTORS.call_once(|| selectors);
-
-    table_ref.load();
-    unsafe {
-        load_tss(selectors.tss);
-        CS::set_reg(selectors.kernel_code);
-        SS::set_reg(selectors.kernel_data);
-        DS::set_reg(selectors.kernel_data);
-        ES::set_reg(selectors.kernel_data);
-    }
 
     debug_assert_eq!(selectors.kernel_code.0, 0x08);
     debug_assert_eq!(selectors.kernel_data.0, 0x10);

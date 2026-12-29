@@ -19,7 +19,7 @@ iso: build limine
 	limine/limine bios-install segnis.iso
 
 run: iso
-	qemu-system-x86_64 -M q35 -m 512M -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -cdrom segnis.iso
+	qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -cdrom segnis.iso
 
 clean:
 	cargo clean

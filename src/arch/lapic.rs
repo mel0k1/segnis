@@ -8,7 +8,7 @@ use x86_64::VirtAddr;
 use x86_64::instructions::interrupts;
 use x86_64::registers::model_specific::Msr;
 use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTableFlags, PhysFrame, Size4KiB,
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTableFlags, PhysFrame, Size4KiB, Translate,
 };
 
 use crate::arch::time::{TICK_HZ, ticks};
@@ -76,22 +76,31 @@ fn mode_name() -> &'static str {
 }
 
 pub fn init(mapper: &mut OffsetPageTable) {
+    init_local(mapper);
+    let version = read_reg(0x30) & 0xff;
+    info!("lapic {} ready, version {:#x}", mode_name(), version);
+}
+
+pub fn init_local(mapper: &mut OffsetPageTable) {
     let base_msr = unsafe { Msr::new(APIC_BASE_MSR).read() };
     if base_msr & X2APIC_MODE != 0 {
         BACKEND.call_once(|| Backend::X2Apic);
     } else {
         let phys = PhysAddr::new(base_msr & 0xffff_f000);
-        let frame = PhysFrame::<Size4KiB>::from_start_address(phys).expect("lapic frame address");
         let page = Page::containing_address(VirtAddr::new(LAPIC_VIRT));
-        let flags = PageTableFlags::PRESENT
-            | PageTableFlags::WRITABLE
-            | PageTableFlags::NO_EXECUTE
-            | PageTableFlags::NO_CACHE;
-        unsafe {
-            mapper
-                .map_to(page, frame, flags, &mut FrameAllocAdapter)
-                .expect("lapic map")
-                .flush();
+        if mapper.translate_addr(page.start_address()).is_none() {
+            let frame =
+                PhysFrame::<Size4KiB>::from_start_address(phys).expect("lapic frame address");
+            let flags = PageTableFlags::PRESENT
+                | PageTableFlags::WRITABLE
+                | PageTableFlags::NO_EXECUTE
+                | PageTableFlags::NO_CACHE;
+            unsafe {
+                mapper
+                    .map_to(page, frame, flags, &mut FrameAllocAdapter)
+                    .expect("lapic map")
+                    .flush();
+            }
         }
         BACKEND.call_once(|| Backend::XApic(VirtAddr::new(LAPIC_VIRT)));
     }
@@ -99,8 +108,13 @@ pub fn init(mapper: &mut OffsetPageTable) {
         unsafe { Msr::new(APIC_BASE_MSR).write(base_msr | BASE_ENABLE) };
     }
     write_reg(OFF_SVR, 0xff | SVR_ENABLE);
-    let version = read_reg(0x30) & 0xff;
-    info!("lapic {} ready, version {:#x}", mode_name(), version);
+}
+
+pub fn self_lapic_id() -> u32 {
+    match backend() {
+        Backend::XApic(_) => read_reg(0x20) >> 24,
+        Backend::X2Apic => read_reg(0x20),
+    }
 }
 
 pub fn calibrate() {

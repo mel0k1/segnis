@@ -13,7 +13,7 @@ extern crate alloc;
 
 use core::panic::PanicInfo;
 
-use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest};
+use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest, RsdpRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 use log::{error, info};
 use x86_64::VirtAddr;
@@ -37,6 +37,10 @@ static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
 #[used]
 #[unsafe(link_section = ".requests")]
 static FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests_end_marker")]
@@ -86,6 +90,10 @@ extern "C" fn _start() -> ! {
     arch::pit::init();
     info!("pit ok");
 
+    arch::percpu::setup(0, 0);
+    arch::syscall::init_local();
+    info!("percpu ok");
+
     mem::heap::init();
 
     let mut mapper = mem::paging::init(hhdm);
@@ -129,26 +137,38 @@ extern "C" fn _start() -> ! {
     mem::frame::free(frame_b);
     info!("frames used {}", mem::frame::used_frames());
 
-    task::init();
-    task::spawn(task::worker_a);
-    task::spawn(task::worker_b);
-
     arch::lapic::init(&mut mapper);
+    arch::percpu::by_cpu(0).lapic_id = arch::lapic::self_lapic_id();
+    info!("bsp lapic {}", arch::percpu::by_cpu(0).lapic_id);
+
+    arch::madt::parse(rsdp_address(), BASE_REVISION.is_supported());
+
     arch::lapic::calibrate();
+
+    task::spawn_on(0, task::worker_a);
+    task::spawn_on(0, task::worker_b);
+
+    arch::smp::bringup();
+    info!("smp ok");
+
     arch::lapic::start_timer();
     arch::pic::mask_timer();
     info!("lapic timer ok");
 
-    arch::syscall::init();
-    info!("syscall ok");
-
     x86_64::instructions::interrupts::enable();
-    arch::time::sleep_ticks(20);
+    arch::time::sleep_ticks(30);
     info!("ticks {}", arch::time::ticks());
 
     tty::write_str("boot ok\n");
     info!("boot ok");
     arch::qemu_exit(0x10);
+}
+
+fn rsdp_address() -> usize {
+    match RSDP_REQUEST.response() {
+        Some(response) => response.address as usize,
+        None => 0,
+    }
 }
 
 #[panic_handler]

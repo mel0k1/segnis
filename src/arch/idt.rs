@@ -9,10 +9,20 @@ use crate::task;
 static TABLE: Once<InterruptDescriptorTable> = Once::new();
 
 pub fn init() {
+    build_once();
+    load_local();
+}
+
+pub fn load_local() {
+    build_once();
+    TABLE.get().expect("idt missing").load();
+}
+
+fn build_once() {
     if TABLE.is_completed() {
         return;
     }
-    let table_ref = TABLE.call_once(|| {
+    TABLE.call_once(|| {
         let mut table = InterruptDescriptorTable::new();
         table.breakpoint.set_handler_fn(breakpoint_handler);
         table.overflow.set_handler_fn(overflow_handler);
@@ -33,7 +43,6 @@ pub fn init() {
         table.slice_mut(0x30..=0x30)[0].set_handler_fn(lapic_timer_handler);
         table
     });
-    table_ref.load();
 }
 
 extern "x86-interrupt" fn breakpoint_handler(frame: InterruptStackFrame) {
