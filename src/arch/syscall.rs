@@ -69,15 +69,15 @@ const ENOSYS: i64 = -38;
 const EFAULT: i64 = -14;
 const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
-pub fn init_local() {
+pub fn init_local(cpu: usize) {
     unsafe {
         Efer::update(|flags| *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS);
-        let selectors = gdt::selectors();
+        let selectors = gdt::selectors(cpu);
         Star::write_raw(selectors.kernel_data.0, selectors.kernel_code.0);
         LStar::write(VirtAddr::from_ptr(_sys_entry as *const ()));
         SFMask::write(RFlags::from_bits_truncate(SYSRET_FMASK));
         KernelGsBase::write(VirtAddr::from_ptr(
-            percpu::current() as *const percpu::PerCpu
+            percpu::by_cpu(cpu) as *const percpu::PerCpu
         ));
     }
 }

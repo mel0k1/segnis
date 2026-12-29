@@ -1,19 +1,18 @@
-use spin::once::Once;
+use alloc::alloc::{Layout, alloc};
+use alloc::boxed::Box;
+use core::cell::UnsafeCell;
+
+use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, SS};
 use x86_64::instructions::tables::load_tss;
 use x86_64::registers::segmentation::Segment;
 use x86_64::structures::gdt::{Descriptor, GlobalDescriptorTable, SegmentSelector};
 use x86_64::structures::tss::TaskStateSegment;
 
-use crate::arch::{STACK_SIZE, Stack, stack_top};
+use crate::arch::percpu::{self, MAX_CPUS};
 
 pub const DOUBLE_FAULT_IST_INDEX: u16 = 0;
-
-static DF_STACK: Stack<STACK_SIZE> = Stack([0; STACK_SIZE]);
-static KERNEL_STACK: Stack<STACK_SIZE> = Stack([0; STACK_SIZE]);
-
-static TSS: Once<TaskStateSegment> = Once::new();
-static TABLE: Once<GlobalDescriptorTable> = Once::new();
+pub const STACK_SIZE: usize = 65536;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Selectors {
@@ -24,64 +23,73 @@ pub struct Selectors {
     pub tss: SegmentSelector,
 }
 
-static SELECTORS: Once<Selectors> = Once::new();
-
-pub fn selectors() -> &'static Selectors {
-    SELECTORS.get().expect("gdt not initialized")
+struct LocalGdt {
+    table: &'static GlobalDescriptorTable,
+    selectors: Selectors,
 }
 
-pub fn init() {
-    build_once();
-    load_local();
+struct Cell(UnsafeCell<Option<LocalGdt>>);
+
+unsafe impl Sync for Cell {}
+
+static LOCALS: [Cell; MAX_CPUS] = [const { Cell(UnsafeCell::new(None)) }; MAX_CPUS];
+
+pub fn init(cpu: usize) {
+    load_local(cpu);
 }
 
-pub fn load_local() {
-    build_once();
-    let table_ref = TABLE.get().expect("gdt missing");
-    let selectors = SELECTORS.get().expect("selectors missing");
-    table_ref.load();
+pub fn load_local(cpu: usize) {
     unsafe {
-        load_tss(selectors.tss);
-        CS::set_reg(selectors.kernel_code);
-        SS::set_reg(selectors.kernel_data);
-        DS::set_reg(selectors.kernel_data);
-        ES::set_reg(selectors.kernel_data);
+        let slot = &mut *LOCALS[cpu].0.get();
+        if slot.is_none() {
+            *slot = Some(build(cpu));
+        }
+        let gdt = slot.as_ref().expect("gdt built");
+        gdt.table.load();
+        load_tss(gdt.selectors.tss);
+        CS::set_reg(gdt.selectors.kernel_code);
+        SS::set_reg(gdt.selectors.kernel_data);
+        DS::set_reg(gdt.selectors.kernel_data);
+        ES::set_reg(gdt.selectors.kernel_data);
     }
 }
 
-fn build_once() {
-    if TABLE.is_completed() {
-        return;
+pub fn selectors(cpu: usize) -> Selectors {
+    unsafe {
+        let slot = &mut *LOCALS[cpu].0.get();
+        let gdt = slot.as_ref().expect("gdt not initialized");
+        gdt.selectors
     }
-    let tss_ref = TSS.call_once(|| {
-        let mut tss = TaskStateSegment::new();
-        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = stack_top(&DF_STACK);
-        tss.privilege_stack_table[0] = stack_top(&KERNEL_STACK);
-        tss
-    });
+}
 
-    let mut selectors = None;
-    TABLE.call_once(|| {
+fn build(cpu: usize) -> LocalGdt {
+    unsafe {
+        let df_stack = alloc(Layout::from_size_align(STACK_SIZE, 16).expect("df stack layout"));
+        let tss: &'static mut TaskStateSegment = Box::leak(Box::new(TaskStateSegment::new()));
+        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] =
+            VirtAddr::from_ptr(df_stack.add(STACK_SIZE) as *const u8);
+        tss.privilege_stack_table[0] = VirtAddr::new(percpu::by_cpu(cpu).kernel_rsp);
+
         let mut table = GlobalDescriptorTable::new();
         let kernel_code = table.append(Descriptor::kernel_code_segment());
         let kernel_data = table.append(Descriptor::kernel_data_segment());
         let user_data = table.append(Descriptor::user_data_segment());
         let user_code = table.append(Descriptor::user_code_segment());
+        let tss_ref: &'static TaskStateSegment = tss;
         let tss_selector = table.append(Descriptor::tss_segment(tss_ref));
-        selectors = Some(Selectors {
+        let table: &'static GlobalDescriptorTable = Box::leak(Box::new(table));
+        let selectors = Selectors {
             kernel_code,
             kernel_data,
             user_code,
             user_data,
             tss: tss_selector,
-        });
-        table
-    });
-    let selectors = selectors.expect("selectors built");
-    SELECTORS.call_once(|| selectors);
+        };
 
-    debug_assert_eq!(selectors.kernel_code.0, 0x08);
-    debug_assert_eq!(selectors.kernel_data.0, 0x10);
-    debug_assert_eq!(selectors.user_data.0, 0x18);
-    debug_assert_eq!(selectors.user_code.0, 0x20);
+        debug_assert_eq!(selectors.kernel_code.0, 0x08);
+        debug_assert_eq!(selectors.kernel_data.0, 0x10);
+        debug_assert_eq!(selectors.user_data.0, 0x18);
+        debug_assert_eq!(selectors.user_code.0, 0x20);
+        LocalGdt { table, selectors }
+    }
 }

@@ -40,11 +40,11 @@ pub fn bringup() {
 unsafe extern "C" fn ap_entry(mp: &MpInfo) -> ! {
     let cpu = mp.extra_argument() as usize;
     let mut mapper = paging::init(paging::hhdm_offset());
-    gdt::load_local();
-    idt::load_local();
+    gdt::load_local(cpu);
     percpu::init_local(cpu);
+    idt::load_local();
     lapic::init_local(&mut mapper);
-    syscall::init_local();
+    syscall::init_local(cpu);
     lapic::start_timer();
     let percpu = percpu::current();
     info!("cpu {} online lapic {}", percpu.id, percpu.lapic_id);

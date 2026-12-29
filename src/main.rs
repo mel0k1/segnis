@@ -81,18 +81,16 @@ extern "C" fn _start() -> ! {
         );
     }
 
-    arch::gdt::init();
-    info!("gdt ok");
+    arch::percpu::setup(0, 0);
+    arch::gdt::init(0);
+    arch::syscall::init_local(0);
+    info!("percpu ok");
     arch::idt::init();
     info!("idt ok");
     arch::pic::init();
     info!("pic ok");
     arch::pit::init();
     info!("pit ok");
-
-    arch::percpu::setup(0, 0);
-    arch::syscall::init_local();
-    info!("percpu ok");
 
     mem::heap::init();
 
