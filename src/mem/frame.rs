@@ -1,0 +1,122 @@
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use limine::memmap;
+use log::info;
+use spin::Mutex;
+use x86_64::PhysAddr;
+use x86_64::instructions::interrupts;
+use x86_64::structures::paging::{PhysFrame, Size4KiB};
+
+const FRAME_BYTES: u64 = 4096;
+const MAX_REGIONS: usize = 32;
+const MAX_FREE: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct Region {
+    base: u64,
+    end: u64,
+}
+
+impl Region {
+    const fn empty() -> Self {
+        Self { base: 0, end: 0 }
+    }
+}
+
+struct State {
+    regions: [Region; MAX_REGIONS],
+    count: usize,
+    region: usize,
+    cursor: u64,
+    free: [u64; MAX_FREE],
+    free_count: usize,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    regions: [Region::empty(); MAX_REGIONS],
+    count: 0,
+    region: 0,
+    cursor: 0,
+    free: [0; MAX_FREE],
+    free_count: 0,
+});
+
+static TOTAL_FRAMES: AtomicU64 = AtomicU64::new(0);
+static USED_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub fn init(entries: &[&memmap::Entry]) {
+    let mut state = STATE.lock();
+    for entry in entries {
+        if entry.type_ != memmap::MEMMAP_USABLE {
+            continue;
+        }
+        if state.count >= MAX_REGIONS {
+            break;
+        }
+        let base = (entry.base + FRAME_BYTES - 1) & !(FRAME_BYTES - 1);
+        let end = entry.base.saturating_add(entry.length) & !(FRAME_BYTES - 1);
+        if end <= base {
+            continue;
+        }
+        let index = state.count;
+        state.regions[index] = Region { base, end };
+        state.count += 1;
+        TOTAL_FRAMES.fetch_add((end - base) / FRAME_BYTES, Ordering::Relaxed);
+    }
+    for i in 1..state.count {
+        let key = state.regions[i];
+        let mut j = i;
+        while j > 0 && state.regions[j - 1].base > key.base {
+            state.regions[j] = state.regions[j - 1];
+            j -= 1;
+        }
+        state.regions[j] = key;
+    }
+    if state.count > 0 {
+        state.cursor = state.regions[0].base;
+    }
+    let total = TOTAL_FRAMES.load(Ordering::Relaxed);
+    info!("frames: {} usable, {} MiB", total, total * 4 / 1024);
+}
+
+pub fn alloc() -> Option<PhysFrame<Size4KiB>> {
+    interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        if state.free_count > 0 {
+            state.free_count -= 1;
+            let address = state.free[state.free_count];
+            USED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            return PhysFrame::from_start_address(PhysAddr::new(address)).ok();
+        }
+        while state.region < state.count {
+            let region = state.regions[state.region];
+            if state.cursor + FRAME_BYTES <= region.end {
+                let address = state.cursor;
+                state.cursor += FRAME_BYTES;
+                USED_FRAMES.fetch_add(1, Ordering::Relaxed);
+                return PhysFrame::from_start_address(PhysAddr::new(address)).ok();
+            }
+            state.region += 1;
+            if state.region < state.count {
+                state.cursor = state.regions[state.region].base;
+            }
+        }
+        None
+    })
+}
+
+pub fn free(frame: PhysFrame<Size4KiB>) {
+    interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        if state.free_count < MAX_FREE {
+            let index = state.free_count;
+            state.free[index] = frame.start_address().as_u64();
+            state.free_count += 1;
+            USED_FRAMES.fetch_sub(1, Ordering::Relaxed);
+        }
+    })
+}
+
+pub fn used_frames() -> u64 {
+    USED_FRAMES.load(Ordering::Relaxed)
+}
