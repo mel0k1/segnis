@@ -197,6 +197,9 @@ pub fn schedule() {
             None => &mut sched.orphan_rsp,
         };
         sched.running = Some(next);
+        if next_rsp == 0 {
+            log::error!("schedule: task {} has null rsp", next);
+        }
         let last = _switch_stacks(prev_slot, next_rsp, prev_handle as u64);
         finish_switch(last);
     });
@@ -243,6 +246,12 @@ pub fn idle() -> ! {
 
 #[unsafe(no_mangle)]
 extern "C" fn task_start(last: u64, entry: usize) -> ! {
+    info!(
+        "task_start cpu {} last {} entry {:#x}",
+        percpu::current().id,
+        last,
+        entry
+    );
     unsafe { finish_switch(last) };
     interrupts::enable();
     let entry: fn() -> ! = unsafe { core::mem::transmute(entry) };
@@ -255,6 +264,7 @@ fn user_task_entry() -> ! {
         let task = task_ref(handle);
         (task.user_rip, task.user_rsp)
     };
+    info!("user entry rip {:#x} rsp {:#x}", rip, rsp);
     unsafe {
         core::arch::asm!(
             "push {ss}",
