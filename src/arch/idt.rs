@@ -74,13 +74,15 @@ extern "x86-interrupt" fn general_protection_handler(frame: InterruptStackFrame,
 
 extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: PageFaultErrorCode) {
     let address = Cr2::read().map(|a| a.as_u64()).unwrap_or(0);
+    let lstar = x86_64::registers::model_specific::LStar::read();
     error!(
-        "page fault cpu {} at {:#x} ({:?}) from {:#x} cs {:#x}",
+        "page fault cpu {} at {:#x} ({:?}) from {:#x} cs {:#x} lstar {:#x}",
         percpu::current().id,
         address,
         code,
         frame.instruction_pointer.as_u64(),
-        frame.code_segment.0
+        frame.code_segment.0,
+        lstar.as_u64()
     );
     qemu_exit(0);
 }
