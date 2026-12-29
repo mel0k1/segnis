@@ -1,0 +1,91 @@
+use log::{error, info};
+use spin::once::Once;
+use x86_64::registers::control::Cr2;
+use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
+
+use crate::arch::{gdt, keyboard, pic, pit, qemu_exit};
+
+static TABLE: Once<InterruptDescriptorTable> = Once::new();
+
+pub fn init() {
+    if TABLE.is_completed() {
+        return;
+    }
+    let table_ref = TABLE.call_once(|| {
+        let mut table = InterruptDescriptorTable::new();
+        table.breakpoint.set_handler_fn(breakpoint_handler);
+        table.overflow.set_handler_fn(overflow_handler);
+        table.invalid_opcode.set_handler_fn(invalid_opcode_handler);
+        table
+            .general_protection_fault
+            .set_handler_fn(general_protection_handler);
+        table.page_fault.set_handler_fn(page_fault_handler);
+        unsafe {
+            table
+                .double_fault
+                .set_handler_fn(double_fault_handler)
+                .set_stack_index(gdt::DOUBLE_FAULT_IST_INDEX);
+        }
+        let vectors = table.slice_mut(0x20..=0x21);
+        vectors[0].set_handler_fn(timer_handler);
+        vectors[1].set_handler_fn(keyboard_handler);
+        table
+    });
+    table_ref.load();
+}
+
+extern "x86-interrupt" fn breakpoint_handler(frame: InterruptStackFrame) {
+    info!("breakpoint at {:#x}", frame.instruction_pointer.as_u64());
+}
+
+extern "x86-interrupt" fn overflow_handler(frame: InterruptStackFrame) {
+    error!("overflow at {:#x}", frame.instruction_pointer.as_u64());
+    qemu_exit(0);
+}
+
+extern "x86-interrupt" fn invalid_opcode_handler(frame: InterruptStackFrame) {
+    error!(
+        "invalid opcode at {:#x}",
+        frame.instruction_pointer.as_u64()
+    );
+    qemu_exit(0);
+}
+
+extern "x86-interrupt" fn general_protection_handler(frame: InterruptStackFrame, code: u64) {
+    error!(
+        "general protection fault at {:#x} code {:#x}",
+        frame.instruction_pointer.as_u64(),
+        code
+    );
+    qemu_exit(0);
+}
+
+extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: PageFaultErrorCode) {
+    let address = Cr2::read().map(|a| a.as_u64()).unwrap_or(0);
+    error!(
+        "page fault at {:#x} ({:?}) from {:#x}",
+        address,
+        code,
+        frame.instruction_pointer.as_u64()
+    );
+    qemu_exit(0);
+}
+
+extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, code: u64) -> ! {
+    error!(
+        "double fault at {:#x} code {:#x}",
+        frame.instruction_pointer.as_u64(),
+        code
+    );
+    qemu_exit(0);
+}
+
+extern "x86-interrupt" fn timer_handler(_frame: InterruptStackFrame) {
+    pit::tick();
+    pic::end_of_interrupt();
+}
+
+extern "x86-interrupt" fn keyboard_handler(_frame: InterruptStackFrame) {
+    keyboard::handle();
+    pic::end_of_interrupt();
+}
