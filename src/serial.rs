@@ -1,5 +1,3 @@
-use core::fmt::{self, Write};
-
 use spin::Mutex;
 use uart_16550::SerialPort;
 use x86_64::instructions::interrupts;
@@ -21,18 +19,4 @@ pub fn write_bytes(bytes: &[u8]) {
             }
         }
     });
-}
-
-struct Sink;
-
-impl Write for Sink {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        write_bytes(text.as_bytes());
-        Ok(())
-    }
-}
-
-pub fn print(args: fmt::Arguments) {
-    let mut sink = Sink;
-    let _ = sink.write_fmt(args);
 }

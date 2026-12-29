@@ -155,7 +155,7 @@ extern "C" fn _start() -> ! {
 
     x86_64::instructions::interrupts::enable();
     arch::time::sleep_ticks(30);
-    info!("ticks {}", arch::time::ticks());
+    info!("main awake, ticks {}", arch::time::ticks());
 
     tty::write_str("boot ok\n");
     info!("boot ok");
