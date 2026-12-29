@@ -217,6 +217,9 @@ pub fn schedule() {
             None => &mut sched.orphan_rsp,
         };
         sched.running = Some(next);
+        if next_rsp == 0 {
+            log::error!("schedule: task {} null rsp", next);
+        }
         let last = _switch_stacks(prev_slot, next_rsp, prev_handle as u64);
         finish_switch(last);
     });
