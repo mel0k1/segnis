@@ -104,9 +104,9 @@ fn build_stack(entry: fn() -> !, top: *mut u8) -> u64 {
         sp = sp.sub(1);
         sp.write(0);
         sp = sp.sub(1);
-        sp.write(0);
-        sp = sp.sub(1);
         sp.write(entry_addr);
+        sp = sp.sub(1);
+        sp.write(0);
         sp = sp.sub(1);
         sp.write(0);
         sp = sp.sub(1);
