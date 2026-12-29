@@ -1,12 +1,7 @@
 use acpi::{AcpiHandler, AcpiTables, InterruptModel, PhysicalMapping};
-use limine::request::RsdpRequest;
 use log::{error, info};
 
 use crate::mem::paging;
-
-#[used]
-#[unsafe(link_section = ".requests")]
-static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 
 #[derive(Clone)]
 struct HhdmHandler(u64);
