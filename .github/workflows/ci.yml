@@ -33,6 +33,8 @@ jobs:
           set -e
           if [ "$code" -ne 33 ]; then echo "unexpected qemu exit code $code"; exit 1; fi
           grep -q "boot ok" serial.log || { echo "boot ok marker missing"; exit 1; }
+          grep -q "worker 1 done" serial.log || { echo "worker 1 never finished"; exit 1; }
+          grep -q "worker 2 done" serial.log || { echo "worker 2 never finished"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

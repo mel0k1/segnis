@@ -6,6 +6,7 @@ mod arch;
 mod logger;
 mod mem;
 mod serial;
+mod task;
 mod tty;
 
 extern crate alloc;
@@ -87,7 +88,7 @@ extern "C" fn _start() -> ! {
 
     mem::heap::init();
 
-    let mapper = mem::paging::init(hhdm);
+    let mut mapper = mem::paging::init(hhdm);
     let entry: extern "C" fn() -> ! = _start;
     let code_virt = VirtAddr::new(entry as usize as u64);
     match mem::paging::translate(&mapper, code_virt) {
@@ -128,12 +129,22 @@ extern "C" fn _start() -> ! {
     mem::frame::free(frame_b);
     info!("frames used {}", mem::frame::used_frames());
 
+    task::init();
+    task::spawn(task::worker_a);
+    task::spawn(task::worker_b);
+
+    arch::lapic::init(&mut mapper);
+    arch::lapic::calibrate();
+    arch::lapic::start_timer();
+    arch::pic::mask_timer();
+    info!("lapic timer ok");
+
     arch::syscall::init();
     info!("syscall ok");
 
     x86_64::instructions::interrupts::enable();
-    arch::pit::sleep_ticks(10);
-    info!("ticks {}", arch::pit::ticks());
+    arch::time::sleep_ticks(20);
+    info!("ticks {}", arch::time::ticks());
 
     tty::write_str("boot ok\n");
     info!("boot ok");
