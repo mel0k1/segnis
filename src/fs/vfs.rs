@@ -1,5 +1,6 @@
 use crate::fs::{fat, initfs};
 
+#[derive(Clone)]
 pub enum FileSource {
     Initfs(usize),
     Fat { cluster: u32, size: u32 },

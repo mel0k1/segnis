@@ -43,12 +43,12 @@ core::arch::global_asm!(
     "push r13",
     "push r14",
     "push r15",
-    "mov rdi, qword ptr [rsp + 96]",
-    "mov rsi, qword ptr [rsp + 72]",
-    "mov rdx, qword ptr [rsp + 80]",
-    "mov rcx, qword ptr [rsp + 88]",
-    "mov r8, qword ptr [rsp + 48]",
-    "mov r9, qword ptr [rsp + 64]",
+    "mov rdi, rsp",
+    "mov rsi, qword ptr [rsp + 96]",
+    "mov rdx, qword ptr [rsp + 72]",
+    "mov rcx, qword ptr [rsp + 80]",
+    "mov r8, qword ptr [rsp + 88]",
+    "mov r9, qword ptr [rsp + 48]",
     "mov r10, qword ptr [rsp + 56]",
     "push r10",
     "call sys_dispatch",
@@ -104,23 +104,15 @@ pub fn init_local(cpu: usize) {
 
 #[unsafe(no_mangle)]
 extern "C" fn sys_dispatch(
+    frame: *mut u64,
     sysno: u64,
     a1: u64,
     a2: u64,
     a3: u64,
-    a4: u64,
+    _a4: u64,
     a5: u64,
-    a6: u64,
 ) -> i64 {
-    let _ = (a4, a5, a6);
-    log::info!(
-        "syscall {} cpu {} ({:#x}, {:#x}, {:#x})",
-        sysno,
-        percpu::current().id,
-        a1,
-        a2,
-        a3
-    );
+    let _ = a5;
     match sysno {
         1 => sys_write(a1, a2, a3),
         2 => sys_open(a1),
@@ -128,7 +120,9 @@ extern "C" fn sys_dispatch(
         3 => sys_close(a1),
         12 => sys_brk(a1),
         39 => sys_getpid(),
+        57 => sys_fork(frame),
         60 => sys_exit(a1),
+        61 => sys_wait4(a1 as i64, a2),
         _ => ENOSYS,
     }
 }
@@ -138,7 +132,33 @@ fn sys_getpid() -> i64 {
 }
 
 fn sys_exit(code: u64) -> i64 {
+    process::exit_process(current_process(), code);
     task::exit_current(code)
+}
+
+fn sys_fork(frame: *mut u64) -> i64 {
+    let context = task::ForkFrame::from_frame(frame);
+    match process::fork(current_process(), &context) {
+        Some(pid) => pid as i64,
+        None => -12,
+    }
+}
+
+fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
+    let me = current_process();
+    loop {
+        if let Some((child_pid, code)) = process::reap_child(me, pid) {
+            if status_ptr != 0 {
+                let status = code << 8;
+                unsafe { (status_ptr as *mut u32).write_volatile(status) };
+            }
+            return child_pid as i64;
+        }
+        if !process::has_children(me) {
+            return -10;
+        }
+        crate::arch::time::sleep_ticks(1);
+    }
 }
 
 fn sys_open(path: u64) -> i64 {

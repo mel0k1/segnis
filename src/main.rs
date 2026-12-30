@@ -189,6 +189,7 @@ extern "C" fn _start() -> ! {
     x86_64::instructions::interrupts::enable();
     arch::time::sleep_ticks(60);
     info!("main awake, ticks {}", arch::time::ticks());
+    info!("sleep done");
 
     tty::write_str("boot ok\n");
     info!("boot ok");

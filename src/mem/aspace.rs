@@ -58,6 +58,10 @@ impl AddressSpace {
         unsafe { Cr3::write(target, Cr3Flags::empty()) };
     }
 
+    pub fn pml4_frame(&self) -> Option<PhysFrame<Size4KiB>> {
+        self.pml4
+    }
+
     pub fn mapper(&self) -> Option<OffsetPageTable<'static>> {
         let frame = self.pml4?;
         let virt = paging::phys_to_virt(frame.start_address());

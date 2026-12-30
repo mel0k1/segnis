@@ -16,6 +16,27 @@ const STACK_SIZE: usize = 32 * 1024;
 const NO_TASK: u64 = u64::MAX;
 
 core::arch::global_asm!(
+    ".globl _fork_entry",
+    "_fork_entry:",
+    "mov rdi, rax",
+    "sub rsp, 8",
+    "call fork_start",
+    "add rsp, 8",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbp",
+    "pop rbx",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdi",
+    "pop rsi",
+    "pop rdx",
+    "pop rax",
+    "pop rcx",
+    "iretq",
     ".globl _switch_stacks",
     "_switch_stacks:",
     "push rbp",
@@ -44,6 +65,56 @@ core::arch::global_asm!(
 unsafe extern "C" {
     fn _switch_stacks(prev_slot: *mut u64, next_rsp: u64, prev_handle: u64) -> u64;
     fn _task_trampoline();
+    fn _fork_entry();
+}
+
+pub struct ForkFrame {
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub rbp: u64,
+    pub rbx: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+}
+
+impl ForkFrame {
+    pub fn from_frame(frame: *mut u64) -> Self {
+        unsafe {
+            let read = |index: usize| frame.add(index).read();
+            Self {
+                r15: read(0),
+                r14: read(1),
+                r13: read(2),
+                r12: read(3),
+                rbp: read(4),
+                rbx: read(5),
+                r10: read(6),
+                r9: read(7),
+                r8: read(8),
+                rdi: read(9),
+                rsi: read(10),
+                rdx: read(11),
+                rcx: read(13),
+                rip: read(14),
+                cs: read(15),
+                rflags: read(16),
+                rsp: read(17),
+                ss: read(18),
+            }
+        }
+    }
 }
 
 struct Task {
@@ -168,6 +239,99 @@ pub fn spawn(entry: fn() -> !) -> bool {
     launch(handle)
 }
 
+pub fn spawn_fork_child(context: &ForkFrame, process: usize) -> bool {
+    let Some(handle) = alloc_with_stack(
+        |stack_top| unsafe { build_fork_stack(context, stack_top) },
+        process,
+    ) else {
+        log::error!("task pool exhausted for fork");
+        return false;
+    };
+    launch(handle)
+}
+
+fn alloc_with_stack(build: impl FnOnce(*mut u8) -> u64, process: usize) -> Option<usize> {
+    interrupts::without_interrupts(|| {
+        let _guard = POOL_LOCK.lock();
+        unsafe {
+            let base = POOL.0.get() as *mut Option<Task>;
+            let handle = (0..MAX_TASKS).find(|&i| (*base.add(i)).is_none())?;
+            let layout = Layout::from_size_align(STACK_SIZE, 16).expect("task stack layout");
+            let stack = alloc(layout);
+            let rsp = build(stack.add(STACK_SIZE));
+            *base.add(handle) = Some(Task {
+                rsp,
+                stack,
+                finished: false,
+                user_rip: 0,
+                user_rsp: 0,
+                process,
+            });
+            Some(handle)
+        }
+    })
+}
+
+unsafe fn build_fork_stack(context: &ForkFrame, top: *mut u8) -> u64 {
+    unsafe {
+        let fork_entry = _fork_entry as *const () as usize as u64;
+        let mut sp = top.cast::<u64>();
+        sp = sp.sub(1);
+        sp.write(context.ss);
+        sp = sp.sub(1);
+        sp.write(context.rsp);
+        sp = sp.sub(1);
+        sp.write(context.rflags);
+        sp = sp.sub(1);
+        sp.write(context.cs);
+        sp = sp.sub(1);
+        sp.write(context.rip);
+        sp = sp.sub(1);
+        sp.write(context.rcx);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(context.rdx);
+        sp = sp.sub(1);
+        sp.write(context.rsi);
+        sp = sp.sub(1);
+        sp.write(context.rdi);
+        sp = sp.sub(1);
+        sp.write(context.r8);
+        sp = sp.sub(1);
+        sp.write(context.r9);
+        sp = sp.sub(1);
+        sp.write(context.r10);
+        sp = sp.sub(1);
+        sp.write(context.rbx);
+        sp = sp.sub(1);
+        sp.write(context.rbp);
+        sp = sp.sub(1);
+        sp.write(context.r12);
+        sp = sp.sub(1);
+        sp.write(context.r13);
+        sp = sp.sub(1);
+        sp.write(context.r14);
+        sp = sp.sub(1);
+        sp.write(context.r15);
+        sp = sp.sub(1);
+        sp.write(fork_entry);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp = sp.sub(1);
+        sp.write(0);
+        sp as u64
+    }
+}
+
 pub fn spawn_user(user_rip: u64, user_rsp: u64, process: usize) -> bool {
     let Some(handle) = alloc_handle(user_task_entry, user_rip, user_rsp, process) else {
         log::error!("task pool exhausted");
@@ -274,6 +438,11 @@ extern "C" fn task_start(last: u64, entry: usize) -> ! {
     unsafe { finish_switch(last) };
     let entry: fn() -> ! = unsafe { core::mem::transmute(entry) };
     entry()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fork_start(last: u64) {
+    unsafe { finish_switch(last) };
 }
 
 fn user_task_entry() -> ! {

@@ -3,13 +3,16 @@ use core::cell::UnsafeCell;
 use log::info;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-use x86_64::structures::paging::PageTableFlags;
+use x86_64::structures::paging::{PageTableFlags, PhysFrame, Size4KiB};
 
 use x86_64::VirtAddr;
 
 use crate::fs::vfs;
 use crate::mem::aspace::AddressSpace;
-use crate::mem::frame;
+use crate::mem::{frame, paging};
+use crate::task::ForkFrame;
+use x86_64::structures::paging::PageTable;
+use x86_64::structures::paging::page_table::PageTableEntry;
 
 const MAX_PROCESSES: usize = 16;
 const MAX_FDS: usize = 8;
@@ -18,6 +21,7 @@ pub const HEAP_BASE: u64 = 0x5000_0000;
 
 const EBADF: i64 = -9;
 
+#[derive(Clone)]
 pub struct OpenFile {
     source: vfs::FileSource,
     offset: usize,
@@ -25,10 +29,13 @@ pub struct OpenFile {
 
 pub struct Process {
     pid: u64,
+    parent: u64,
     space: AddressSpace,
     fds: [Option<OpenFile>; MAX_FDS],
     heap_top: u64,
     alive: bool,
+    exited: bool,
+    exit_code: u32,
 }
 
 pub struct ProcessCell(UnsafeCell<Process>);
@@ -43,10 +50,13 @@ impl Process {
     const fn kernel() -> Self {
         Self {
             pid: 0,
+            parent: 0,
             space: AddressSpace::empty(),
             fds: [const { None }; MAX_FDS],
             heap_top: 0,
             alive: false,
+            exited: false,
+            exit_code: 0,
         }
     }
 }
@@ -62,16 +72,157 @@ pub fn alloc_process() -> Option<usize> {
             let process = &mut *PROCESSES[handle].0.get();
             *process = Process {
                 pid: *next_pid,
+                parent: 0,
                 space,
                 fds: [const { None }; MAX_FDS],
                 heap_top: HEAP_BASE,
                 alive: true,
+                exited: false,
+                exit_code: 0,
             };
         }
         info!("process {} allocated (handle {})", *next_pid, handle);
         *next_pid += 1;
         Some(handle)
     })
+}
+
+pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
+    interrupts::without_interrupts(|| {
+        let _guard = POOL_LOCK.lock();
+        let mut next_pid = NEXT_PID.lock();
+        let child =
+            (1..MAX_PROCESSES).find(|&index| unsafe { !(*PROCESSES[index].0.get()).alive })?;
+        let space = AddressSpace::new_kernel_clone();
+        let (fds, heap_top, parent_pid) = unsafe {
+            let parent = &*PROCESSES[parent_handle].0.get();
+            (parent.fds.clone(), parent.heap_top, parent.pid)
+        };
+        unsafe {
+            *PROCESSES[child].0.get() = Process {
+                pid: *next_pid,
+                parent: parent_pid,
+                space,
+                fds,
+                heap_top,
+                alive: true,
+                exited: false,
+                exit_code: 0,
+            };
+        }
+        let src = unsafe { (*PROCESSES[parent_handle].0.get()).space.pml4_frame() };
+        if let Some(src) = src {
+            copy_user_space(src, child);
+        }
+        info!(
+            "process {} forked from {} (handle {})",
+            *next_pid, parent_pid, child
+        );
+        *next_pid += 1;
+        let pid = unsafe { (*PROCESSES[child].0.get()).pid };
+        drop(next_pid);
+        drop(_guard);
+        if !crate::task::spawn_fork_child(context, child) {
+            unsafe { (*PROCESSES[child].0.get()).alive = false };
+            return None;
+        }
+        Some(pid)
+    })
+}
+
+fn copy_user_space(src: PhysFrame<Size4KiB>, child: usize) {
+    let hhdm = paging::hhdm_offset();
+    unsafe {
+        let pml4 = &*((hhdm + src.start_address().as_u64()) as *const PageTable);
+        for i in 0..256 {
+            let e = pml4[i].clone();
+            if !e.flags().contains(PageTableFlags::PRESENT) {
+                continue;
+            }
+            let pdpt = &*((hhdm + e.addr().as_u64()) as *const PageTable);
+            for j in 0..512 {
+                let e = (*pdpt)[j].clone();
+                if !e.flags().contains(PageTableFlags::PRESENT) {
+                    continue;
+                }
+                let pd = &*((hhdm + e.addr().as_u64()) as *const PageTable);
+                for k in 0..512 {
+                    let e = (*pd)[k].clone();
+                    if !e.flags().contains(PageTableFlags::PRESENT) {
+                        continue;
+                    }
+                    let pt = &*((hhdm + e.addr().as_u64()) as *const PageTable);
+                    for l in 0..512 {
+                        let entry: PageTableEntry = (*pt)[l].clone();
+                        if !entry.flags().contains(PageTableFlags::PRESENT) {
+                            continue;
+                        }
+                        let Some(frame) = frame::alloc() else {
+                            return;
+                        };
+                        let src_bytes = (hhdm + entry.addr().as_u64()) as *const u8;
+                        let dst_bytes = (hhdm + frame.start_address().as_u64()) as *mut u8;
+                        core::ptr::copy_nonoverlapping(src_bytes, dst_bytes, 0x1000);
+                        let virt = VirtAddr::new(
+                            ((i as u64) << 39)
+                                | ((j as u64) << 30)
+                                | ((k as u64) << 21)
+                                | ((l as u64) << 12),
+                        );
+                        (*PROCESSES[child].0.get())
+                            .space
+                            .map_user_page(virt, frame, entry.flags());
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn exit_process(handle: usize, code: u64) {
+    let my_pid = pid_of(handle);
+    let _guard = POOL_LOCK.lock();
+    for slot in PROCESSES.iter() {
+        let process = unsafe { &mut *slot.0.get() };
+        if process.alive && process.parent == my_pid {
+            if process.exited {
+                process.alive = false;
+            } else {
+                process.parent = 0;
+            }
+        }
+    }
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    process.exited = true;
+    process.exit_code = code as u32;
+}
+
+pub fn reap_child(me: usize, want_pid: i64) -> Option<(u64, u32)> {
+    let my_pid = pid_of(me);
+    let _guard = POOL_LOCK.lock();
+    for slot in PROCESSES.iter().skip(1) {
+        let process = unsafe { &mut *slot.0.get() };
+        if process.alive
+            && process.exited
+            && process.parent == my_pid
+            && (want_pid == -1 || want_pid == 0 || process.pid == want_pid as u64)
+        {
+            process.alive = false;
+            return Some((process.pid, process.exit_code));
+        }
+    }
+    None
+}
+
+pub fn has_children(me: usize) -> bool {
+    let my_pid = pid_of(me);
+    for slot in PROCESSES[1..].iter() {
+        let process = unsafe { &*slot.0.get() };
+        if process.alive && !process.exited && process.parent == my_pid {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn pid_of(handle: usize) -> u64 {

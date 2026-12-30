@@ -90,8 +90,48 @@ _start:
     mov $8, %rdx
     syscall
 
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je child_path
+
+parent_path:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_wait
+    mov status(%rip), %rcx
+    cmp $0x700, %rcx
+    jne fail_wait
+    mov $1, %rax
+    mov $1, %rdi
+    lea wait_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
     mov $60, %rax
     xor %rdi, %rdi
+    syscall
+
+child_path:
+    mov $1, %rax
+    mov $1, %rdi
+    lea fork_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $7, %rdi
+    syscall
+
+fail_wait:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_wait(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $8, %rdi
     syscall
 
 fail_pid:
@@ -164,6 +204,12 @@ brk_ok:
     .ascii "brk ok\n"
 close_ok:
     .ascii "close ok\n"
+fork_ok:
+    .ascii "fork ok\n"
+wait_ok:
+    .ascii "wait ok\n"
+bad_wait:
+    .ascii "bad wait\n"
 disk_ok:
     .ascii "disk ok\n"
 bad_pid:
@@ -184,3 +230,5 @@ diskpath:
     .asciz "/fat/DISK.TXT"
 buf:
     .skip 128
+status:
+    .skip 8
