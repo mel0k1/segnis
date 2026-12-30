@@ -11,8 +11,10 @@ use x86_64::structures::paging::Translate;
 
 use crate::arch::{gdt, percpu};
 use crate::mem::paging;
+use crate::process;
 use crate::serial;
 use crate::task;
+use crate::task::current_process;
 
 core::arch::global_asm!(
     ".globl _sys_entry",
@@ -51,6 +53,7 @@ core::arch::global_asm!(
     "push r10",
     "call sys_dispatch",
     "add rsp, 8",
+    "mov qword ptr [rsp + 96], rax",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -120,6 +123,10 @@ extern "C" fn sys_dispatch(
     );
     match sysno {
         1 => sys_write(a1, a2, a3),
+        2 => sys_open(a1),
+        0 => sys_read(a1, a2, a3),
+        3 => sys_close(a1),
+        12 => sys_brk(a1),
         39 => sys_getpid(),
         60 => sys_exit(a1),
         _ => ENOSYS,
@@ -127,11 +134,77 @@ extern "C" fn sys_dispatch(
 }
 
 fn sys_getpid() -> i64 {
-    (percpu::current().sched.running.unwrap_or(0) + 1) as i64
+    process::pid_of(current_process()) as i64
 }
 
 fn sys_exit(code: u64) -> i64 {
     task::exit_current(code)
+}
+
+fn sys_open(path: u64) -> i64 {
+    let name = match read_user_str(path) {
+        Ok(name) => name,
+        Err(errno) => return errno,
+    };
+    match process::open(current_process(), name) {
+        Some(fd) => fd as i64,
+        None => -2,
+    }
+}
+
+fn sys_read(fd: u64, buf: u64, count: u64) -> i64 {
+    if count == 0 {
+        return 0;
+    }
+    let Some(end) = buf.checked_add(count) else {
+        return EFAULT;
+    };
+    if !(0x1000..=USER_SPACE_END).contains(&buf) || end > USER_SPACE_END {
+        return EFAULT;
+    }
+    let mapper = paging::init(paging::hhdm_offset());
+    let first = buf & !0xfff;
+    let last = (end - 1) & !0xfff;
+    let mut page = first;
+    while page <= last {
+        if mapper.translate_addr(VirtAddr::new(page)).is_none() {
+            return EFAULT;
+        }
+        page += 0x1000;
+    }
+    let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
+    process::read(current_process(), fd, bytes) as i64
+}
+
+fn sys_close(fd: u64) -> i64 {
+    process::close(current_process(), fd)
+}
+
+fn sys_brk(addr: u64) -> i64 {
+    process::brk(current_process(), VirtAddr::new(addr)) as i64
+}
+
+fn read_user_str(path: u64) -> Result<&'static str, i64> {
+    if !(0x1000..=USER_SPACE_END).contains(&path) {
+        return Err(EFAULT);
+    }
+    let mapper = paging::init(paging::hhdm_offset());
+    if mapper.translate_addr(VirtAddr::new(path)).is_none() {
+        return Err(EFAULT);
+    }
+    let mut length = 0usize;
+    while length < 256 {
+        let byte = unsafe { *((path + length as u64) as *const u8) };
+        if byte == 0 {
+            break;
+        }
+        length += 1;
+    }
+    let bytes = unsafe { slice::from_raw_parts(path as *const u8, length) };
+    match core::str::from_utf8(bytes) {
+        Ok(name) => Ok(name),
+        Err(_) => Err(EFAULT),
+    }
 }
 
 fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
@@ -144,7 +217,7 @@ fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
     let Some(end) = buf.checked_add(count) else {
         return EFAULT;
     };
-    if buf < 0x1000 || end > USER_SPACE_END {
+    if !(0x1000..=USER_SPACE_END).contains(&buf) || end > USER_SPACE_END {
         return EFAULT;
     }
     let mapper = paging::init(paging::hhdm_offset());

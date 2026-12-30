@@ -6,9 +6,135 @@ _start:
     lea msg(%rip), %rsi
     mov $msglen, %rdx
     syscall
+
+    mov $39, %rax
+    syscall
+    cmp $1, %rax
+    jne fail_pid
+    mov $1, %rax
+    mov $1, %rdi
+    lea pid_ok(%rip), %rsi
+    mov $7, %rdx
+    syscall
+
+    xor %rdi, %rdi
+    mov $12, %rax
+    syscall
+    cmp $0x50000000, %rax
+    jb fail_brk
+    mov $1, %rax
+    mov $1, %rdi
+    lea brk_ok(%rip), %rsi
+    mov $7, %rdx
+    syscall
+
+    lea hello(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_open
+    mov %rax, %rbx
+
+    lea buf(%rip), %rsi
+    mov $128, %rdx
+    mov %rbx, %rdi
+    mov $0, %rax
+    syscall
+    cmp $0, %rax
+    jle fail_read
+    mov %rax, %rcx
+    mov %rcx, %rdx
+    mov $1, %rax
+    mov $1, %rdi
+    lea buf(%rip), %rsi
+    syscall
+
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_close
+    mov $1, %rax
+    mov $1, %rdi
+    lea close_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+
     mov $60, %rax
     xor %rdi, %rdi
     syscall
+
+fail_pid:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_pid(%rip), %rsi
+    mov $7, %rdx
+    syscall
+    mov $60, %rax
+    mov $1, %rdi
+    syscall
+
+fail_brk:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_brk(%rip), %rsi
+    mov $7, %rdx
+    syscall
+    mov $60, %rax
+    mov $2, %rdi
+    syscall
+
+fail_open:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_open(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $3, %rdi
+    syscall
+
+fail_read:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_read(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $4, %rdi
+    syscall
+
+fail_close:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_close(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $5, %rdi
+    syscall
+
+.data
 msg:
     .ascii "hello from userspace\n"
 .equ msglen, . - msg
+pid_ok:
+    .ascii "pid ok\n"
+brk_ok:
+    .ascii "brk ok\n"
+close_ok:
+    .ascii "close ok\n"
+bad_pid:
+    .ascii "bad pid\n"
+bad_brk:
+    .ascii "bad brk\n"
+bad_open:
+    .ascii "bad open\n"
+bad_read:
+    .ascii "bad read\n"
+bad_close:
+    .ascii "bad close\n"
+hello:
+    .asciz "hello.txt"
+buf:
+    .skip 128

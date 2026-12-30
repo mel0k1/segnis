@@ -2,13 +2,17 @@ use goblin::elf::Elf;
 use goblin::elf::program_header::{PF_W, PF_X, PT_LOAD};
 use log::info;
 use x86_64::VirtAddr;
-use x86_64::structures::paging::{Mapper, OffsetPageTable, Page, PageTableFlags, Size4KiB};
+use x86_64::structures::paging::{Mapper, Page, PageTableFlags, Size4KiB};
 
 use crate::mem::frame::{self, Adapter};
+use crate::mem::paging;
+use crate::process;
 
 pub const USER_STACK_TOP: u64 = 0x0000_7000_0000_0000;
 
-pub fn load(image: &'static [u8], mapper: &mut OffsetPageTable) -> Option<(u64, u64)> {
+pub fn load(image: &'static [u8], process_handle: usize) -> Option<(u64, u64)> {
+    let space = process::space_of(process_handle);
+    let mut mapper = space.mapper().expect("process mapper");
     let elf = Elf::parse(image).ok()?;
     info!(
         "elf: entry {:#x}, {} load segments",
@@ -43,7 +47,7 @@ pub fn load(image: &'static [u8], mapper: &mut OffsetPageTable) -> Option<(u64, 
                     .expect("user map")
                     .flush();
             }
-            fill_page(image, ph, page);
+            fill_page(image, ph, page, frame);
             page += 0x1000;
         }
         if !flags.contains(PageTableFlags::WRITABLE) {
@@ -69,14 +73,21 @@ pub fn load(image: &'static [u8], mapper: &mut OffsetPageTable) -> Option<(u64, 
             .map_to(stack_page, frame, stack_flags, &mut Adapter)
             .expect("user stack map")
             .flush();
-        core::ptr::write_bytes((USER_STACK_TOP - 0x1000) as *mut u8, 0, 0x1000);
+        let stack_virt = paging::phys_to_virt(frame.start_address());
+        core::ptr::write_bytes(stack_virt.as_u64() as *mut u8, 0, 0x1000);
     }
     Some((elf.entry, USER_STACK_TOP))
 }
 
-fn fill_page(image: &[u8], ph: &goblin::elf::program_header::ProgramHeader, page: u64) {
+fn fill_page(
+    image: &[u8],
+    ph: &goblin::elf::program_header::ProgramHeader,
+    page: u64,
+    frame: x86_64::structures::paging::PhysFrame<Size4KiB>,
+) {
     unsafe {
-        core::ptr::write_bytes(page as *mut u8, 0, 0x1000);
+        let virt = paging::phys_to_virt(frame.start_address()).as_u64() as *mut u8;
+        core::ptr::write_bytes(virt, 0, 0x1000);
         let virt_lo = ph.p_vaddr;
         let virt_hi = ph.p_vaddr + ph.p_filesz;
         let lo = page.max(virt_lo);
@@ -86,7 +97,7 @@ fn fill_page(image: &[u8], ph: &goblin::elf::program_header::ProgramHeader, page
             if src + (hi - lo) as usize <= image.len() {
                 core::ptr::copy_nonoverlapping(
                     image.as_ptr().add(src),
-                    lo as *mut u8,
+                    virt.add((lo - page) as usize),
                     (hi - lo) as usize,
                 );
             }

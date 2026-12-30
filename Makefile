@@ -4,7 +4,7 @@ LIMINE_VERSION := v11.4.1
 .PHONY: build iso run clean
 
 user.elf: user/user.S
-	gcc -static -nostdlib -Ttext=0x400000 user/user.S -o user.elf
+	gcc -static -nostdlib -Wl,--build-id=none -Ttext=0x400000 user/user.S -o user.elf
 
 build: user.elf
 	cargo build --release

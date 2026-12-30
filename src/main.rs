@@ -3,8 +3,10 @@
 #![feature(abi_x86_interrupt)]
 
 mod arch;
+mod fs;
 mod logger;
 mod mem;
+mod process;
 mod serial;
 mod task;
 mod tty;
@@ -100,6 +102,7 @@ extern "C" fn _start() -> ! {
     mem::heap::init();
 
     let mut mapper = mem::paging::init(hhdm);
+    mem::aspace::note_boot();
     let entry: extern "C" fn() -> ! = _start;
     let code_virt = VirtAddr::new(entry as usize as u64);
     match mem::paging::translate(&mapper, code_virt) {
@@ -156,12 +159,16 @@ extern "C" fn _start() -> ! {
     }
     info!("tasks spawned");
 
-    let Some((entry, stack_top)) = user::load(USER_ELF, &mut mapper) else {
+    let Some(process_handle) = process::alloc_process() else {
+        error!("no process slot");
+        arch::qemu_exit(0);
+    };
+    let Some((entry, stack_top)) = user::load(USER_ELF, process_handle) else {
         error!("user elf load failed");
         arch::qemu_exit(0);
     };
     info!("user image {:#x} stack {:#x}", entry, stack_top);
-    task::spawn_user(entry, stack_top);
+    task::spawn_user(entry, stack_top, process_handle);
 
     arch::lapic::start_timer();
     arch::pic::mask_timer();

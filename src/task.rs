@@ -9,6 +9,7 @@ use spin::Mutex;
 use x86_64::instructions::interrupts;
 
 use crate::arch::{gdt, lapic, percpu, time};
+use crate::process;
 
 const MAX_TASKS: usize = 32;
 const STACK_SIZE: usize = 32 * 1024;
@@ -51,6 +52,7 @@ struct Task {
     finished: bool,
     user_rip: u64,
     user_rsp: u64,
+    process: usize,
 }
 
 struct PoolCell(UnsafeCell<[Option<Task>; MAX_TASKS]>);
@@ -104,7 +106,7 @@ fn push_ready(handle: usize) {
     READY.lock().push_back(handle);
 }
 
-fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64) -> Option<usize> {
+fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64, process: usize) -> Option<usize> {
     interrupts::without_interrupts(|| {
         let _guard = POOL_LOCK.lock();
         unsafe {
@@ -119,6 +121,7 @@ fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64) -> Option<usize>
                 finished: false,
                 user_rip,
                 user_rsp,
+                process,
             });
             Some(handle)
         }
@@ -135,6 +138,7 @@ pub fn init() {
             finished: false,
             user_rip: 0,
             user_rsp: 0,
+            process: process::KERNEL_PROCESS,
         });
     }
     percpu::by_cpu(0).sched.running = Some(0);
@@ -157,15 +161,15 @@ fn launch(handle: usize) -> bool {
 }
 
 pub fn spawn(entry: fn() -> !) -> bool {
-    let Some(handle) = alloc_handle(entry, 0, 0) else {
+    let Some(handle) = alloc_handle(entry, 0, 0, process::KERNEL_PROCESS) else {
         log::error!("task pool exhausted");
         return false;
     };
     launch(handle)
 }
 
-pub fn spawn_user(user_rip: u64, user_rsp: u64) -> bool {
-    let Some(handle) = alloc_handle(user_task_entry, user_rip, user_rsp) else {
+pub fn spawn_user(user_rip: u64, user_rsp: u64, process: usize) -> bool {
+    let Some(handle) = alloc_handle(user_task_entry, user_rip, user_rsp, process) else {
         log::error!("task pool exhausted");
         return false;
     };
@@ -199,13 +203,20 @@ fn build_stack(entry: fn() -> !, top: *mut u8) -> u64 {
 
 pub fn schedule() {
     interrupts::without_interrupts(|| unsafe {
-        let sched = &mut percpu::current().sched;
-        let cur = sched.running.take();
-        let next = pop_ready();
-        let Some(next) = next else {
-            sched.running = cur;
-            return;
+        let cpu = &mut percpu::current();
+        let cur = cpu.sched.running.take();
+        let next = match pop_ready() {
+            Some(next) => next,
+            None => {
+                cpu.sched.running = cur;
+                return;
+            }
         };
+        let next_process = task_ref(next).process;
+        if cpu.process != next_process {
+            process::activate(next_process);
+            cpu.process = next_process;
+        }
         let next_rsp = task_ref(next).rsp;
         let next_stack = task_ref(next).stack;
         if !next_stack.is_null() {
@@ -214,9 +225,9 @@ pub fn schedule() {
         let prev_handle = cur.unwrap_or(NO_TASK as usize);
         let prev_slot: *mut u64 = match cur {
             Some(handle) => &mut task_mut(handle).rsp,
-            None => &mut sched.orphan_rsp,
+            None => &mut cpu.sched.orphan_rsp,
         };
-        sched.running = Some(next);
+        cpu.sched.running = Some(next);
         if next_rsp == 0 {
             log::error!("schedule: task {} null rsp", next);
         }
@@ -296,6 +307,14 @@ pub fn exit_current(code: u64) -> ! {
     schedule();
     loop {
         unsafe { asm!("hlt") }
+    }
+}
+
+pub fn current_process() -> usize {
+    let handle = percpu::current().sched.running;
+    match handle {
+        Some(handle) => unsafe { task_ref(handle).process },
+        None => process::KERNEL_PROCESS,
     }
 }
 

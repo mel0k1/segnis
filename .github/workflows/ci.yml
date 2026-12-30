@@ -49,6 +49,10 @@ jobs:
             grep -q "task $n done" serial.log || { echo "task $n never finished"; exit 1; }
           done
           grep -q "hello from userspace" serial.log || { echo "userspace hello missing"; exit 1; }
+          grep -q "pid ok" serial.log || { echo "getpid marker missing"; exit 1; }
+          grep -q "brk ok" serial.log || { echo "brk marker missing"; exit 1; }
+          grep -q "hello from initfs" serial.log || { echo "initfs read marker missing"; exit 1; }
+          grep -q "close ok" serial.log || { echo "close marker missing"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()

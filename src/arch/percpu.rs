@@ -28,6 +28,7 @@ pub struct PerCpu {
     pub id: usize,
     pub lapic_id: u32,
     pub online: bool,
+    pub process: usize,
     pub sched: SchedSlots,
     kernel_stack: *mut u8,
 }
@@ -40,6 +41,7 @@ impl PerCpu {
             id: 0,
             lapic_id: 0,
             online: false,
+            process: 0,
             sched: SchedSlots::new(),
             kernel_stack: core::ptr::null_mut(),
         }
