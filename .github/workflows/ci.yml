@@ -42,7 +42,7 @@ jobs:
       - name: smoke test
         run: |
           set +e
-          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -drive file=disk.img,format=raw,if=virtio -cdrom segnis.iso
+          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -cdrom segnis.iso
           code=$?
           cat serial.log
           set -e
