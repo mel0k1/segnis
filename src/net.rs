@@ -35,6 +35,7 @@ unsafe impl Sync for NetCell {}
 static DEVICE: NetCell = NetCell(UnsafeCell::new(None));
 static TCP_EXCHANGED: AtomicBool = AtomicBool::new(false);
 static UDP_EXCHANGED: AtomicBool = AtomicBool::new(false);
+static ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
 pub fn init() -> bool {
     let Some(transport) = pci::scan(DeviceType::Network) else {
@@ -185,11 +186,17 @@ pub fn worker() -> ! {
         serve_udp(&mut sockets, udp_handle);
         if time::ticks() - last_announce >= 20 {
             let udp = sockets.get_mut::<UdpSocket>(udp_handle);
-            if udp.can_send() {
-                let _ = udp.send_slice(
-                    ANNOUNCE_PAYLOAD,
-                    IpEndpoint::new(IpAddress::v4(10, 0, 2, 2), ANNOUNCE_PORT),
-                );
+            if udp.can_send()
+                && udp
+                    .send_slice(
+                        ANNOUNCE_PAYLOAD,
+                        IpEndpoint::new(IpAddress::v4(10, 0, 2, 2), ANNOUNCE_PORT),
+                    )
+                    .is_ok()
+            {
+                if !ANNOUNCED.swap(true, Ordering::Relaxed) {
+                    info!("udp announce ok");
+                }
                 last_announce = time::ticks();
             }
         }
