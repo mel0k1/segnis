@@ -42,8 +42,13 @@ jobs:
       - name: smoke test
         run: |
           set +e
-          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -cdrom segnis.iso
+          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -netdev user,id=net0,hostfwd=tcp::12345-:12345,hostfwd=udp::12346-:12346 -device virtio-net-pci,netdev=net0 -cdrom segnis.iso &
+          qemu_pid=$!
+          python3 net_test.py
+          test_result=$?
+          wait $qemu_pid
           code=$?
+          if [ "$test_result" -ne 0 ]; then echo "net test failed"; exit 1; fi
           cat serial.log
           set -e
           if [ "$code" -ne 33 ]; then echo "unexpected qemu exit code $code"; exit 1; fi
@@ -61,6 +66,8 @@ jobs:
           grep -q "close ok" serial.log || { echo "close marker missing"; exit 1; }
           grep -q "hello from fat disk" serial.log || { echo "fat read marker missing"; exit 1; }
           grep -q "disk ok" serial.log || { echo "disk marker missing"; exit 1; }
+          grep -q "tcp echo ok" serial.log || { echo "tcp marker missing"; exit 1; }
+          grep -q "udp echo ok" serial.log || { echo "udp marker missing"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()

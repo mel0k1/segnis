@@ -6,6 +6,7 @@ mod arch;
 mod fs;
 mod logger;
 mod mem;
+mod net;
 mod process;
 mod serial;
 mod task;
@@ -164,6 +165,11 @@ extern "C" fn _start() -> ! {
     } else {
         error!("fat32 volume missing");
     }
+    if net::init() {
+        task::spawn(net::worker);
+    } else {
+        error!("no virtio net device");
+    }
 
     let Some(process_handle) = process::alloc_process() else {
         error!("no process slot");
@@ -186,6 +192,19 @@ extern "C" fn _start() -> ! {
 
     tty::write_str("boot ok\n");
     info!("boot ok");
+    if net::present() {
+        let deadline = arch::time::ticks() + 12000;
+        while !net::exchanged() && arch::time::ticks() < deadline {
+            arch::time::sleep_ticks(10);
+        }
+        if !net::exchanged() {
+            error!(
+                "net exchange incomplete, tcp {} udp {}",
+                net::tcp_exchanged(),
+                net::udp_exchanged()
+            );
+        }
+    }
     arch::qemu_exit(0x10);
 }
 

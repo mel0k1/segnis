@@ -1,9 +1,11 @@
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use acpi::AcpiTables;
 use acpi::mcfg::PciConfigRegions;
 use log::info;
 use virtio_drivers::device::blk::VirtIOBlk;
+use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::pci::bus::{
     BarInfo, Cam, Command, DeviceFunction, MemoryBarType, MmioCam, PciRoot,
 };
@@ -19,12 +21,28 @@ struct BlkCell(UnsafeCell<Option<Blk>>);
 unsafe impl Sync for BlkCell {}
 
 static BLK: BlkCell = BlkCell(UnsafeCell::new(None));
+static RSDP: AtomicUsize = AtomicUsize::new(0);
+static ECAM: AtomicU64 = AtomicU64::new(0);
 
 pub fn init(rsdp_address: usize) -> bool {
-    let Some(ecam) = ecam_base(rsdp_address) else {
+    RSDP.store(rsdp_address, Ordering::Relaxed);
+    let Some(transport) = scan(DeviceType::Block) else {
         return false;
     };
-    crate::arch::mmio::map_ecam(ecam);
+    let blk = match VirtIOBlk::<SegnisHal, PciTransport>::new(transport) {
+        Ok(blk) => blk,
+        Err(err) => {
+            log::error!("pci: blk init failed: {err:?}");
+            return false;
+        }
+    };
+    unsafe { *BLK.0.get() = Some(blk) };
+    info!("pci: virtio block device ready");
+    true
+}
+
+pub fn scan(kind: DeviceType) -> Option<PciTransport> {
+    ecam_base()?;
     let cam: MmioCam<'static> =
         unsafe { MmioCam::new(crate::arch::mmio::ECAM_VIRT as *mut u8, Cam::Ecam) };
     let mut root = PciRoot::new(cam);
@@ -35,35 +53,31 @@ pub fn init(rsdp_address: usize) -> bool {
         let Some(device_type) = virtio_drivers::transport::pci::virtio_device_type(&info) else {
             continue;
         };
-        if device_type != virtio_drivers::transport::DeviceType::Block {
+        if device_type != kind {
             continue;
         }
         if !setup_bars(&mut root, function) {
-            return false;
+            return None;
         }
         let transport =
             match unsafe { PciTransport::new::<SegnisHal, MmioCam>(&mut root, function) } {
                 Ok(transport) => transport,
                 Err(err) => {
                     log::error!("pci: transport failed: {err:?}");
-                    return false;
+                    return None;
                 }
             };
-        let blk = match VirtIOBlk::<SegnisHal, PciTransport>::new(transport) {
-            Ok(blk) => blk,
-            Err(err) => {
-                log::error!("pci: blk init failed: {err:?}");
-                return false;
-            }
-        };
-        unsafe { *BLK.0.get() = Some(blk) };
-        info!("pci: virtio block device {} ready", function);
-        return true;
+        info!("pci: virtio device {:?} {} ready", kind, function);
+        return Some(transport);
     }
-    false
+    None
 }
 
-fn ecam_base(rsdp_address: usize) -> Option<u64> {
+fn ecam_base() -> Option<u64> {
+    if let Some(ecam) = ECAM.load(Ordering::Relaxed).checked_sub(1) {
+        return Some(ecam);
+    }
+    let rsdp_address = RSDP.load(Ordering::Relaxed);
     if rsdp_address == 0 {
         return None;
     }
@@ -72,7 +86,10 @@ fn ecam_base(rsdp_address: usize) -> Option<u64> {
     let tables = unsafe { AcpiTables::from_rsdp(handler, rsdp_address) };
     let tables = tables.ok()?;
     let regions = PciConfigRegions::new(&tables).ok()?;
-    regions.physical_address(0, 0, 0, 0)
+    let ecam = regions.physical_address(0, 0, 0, 0)?;
+    crate::arch::mmio::map_ecam(ecam);
+    ECAM.store(ecam + 1, Ordering::Relaxed);
+    Some(ecam)
 }
 
 fn setup_bars(root: &mut PciRoot<MmioCam<'static>>, function: DeviceFunction) -> bool {
