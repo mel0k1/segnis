@@ -10,7 +10,7 @@ use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket as TcpSocket, State};
 use smoltcp::socket::udp::{PacketBuffer, PacketMetadata, Socket as UdpSocket};
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address};
 use virtio_drivers::device::net::{TxBuffer, VirtIONet};
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::pci::PciTransport;
@@ -23,6 +23,8 @@ const QUEUE_SIZE: usize = 16;
 const BUF_LEN: usize = 1536;
 const TCP_PORT: u16 = 12345;
 const UDP_PORT: u16 = 12346;
+const ANNOUNCE_PORT: u16 = 12347;
+const ANNOUNCE_PAYLOAD: &[u8] = b"hello from segnis\n";
 
 type Net = VirtIONet<SegnisHal, PciTransport, QUEUE_SIZE>;
 
@@ -174,18 +176,28 @@ pub fn worker() -> ! {
         .expect("udp bind");
     let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(TCP_PORT);
 
-    let mut echo_buf = [0u8; 2048];
     info!("net: worker up, tcp {TCP_PORT} udp {UDP_PORT}");
+    let mut last_announce = 0u64;
     loop {
         let now = Instant::from_millis((time::ticks() as i64) * 10);
         iface.poll(now, &mut SmoltcpDev, &mut sockets);
-        serve_tcp(&mut sockets, tcp_handle, &mut echo_buf);
-        serve_udp(&mut sockets, udp_handle, &mut echo_buf);
+        serve_tcp(&mut sockets, tcp_handle);
+        serve_udp(&mut sockets, udp_handle);
+        if time::ticks() - last_announce >= 20 {
+            let udp = sockets.get_mut::<UdpSocket>(udp_handle);
+            if udp.can_send() {
+                let _ = udp.send_slice(
+                    ANNOUNCE_PAYLOAD,
+                    IpEndpoint::new(IpAddress::v4(10, 0, 2, 2), ANNOUNCE_PORT),
+                );
+                last_announce = time::ticks();
+            }
+        }
         time::sleep_ticks(1);
     }
 }
 
-fn serve_tcp(sockets: &mut SocketSet<'_>, handle: SocketHandle, echo_buf: &mut [u8]) {
+fn serve_tcp(sockets: &mut SocketSet<'_>, handle: SocketHandle) {
     let tcp = sockets.get_mut::<TcpSocket>(handle);
     match tcp.state() {
         State::Closed | State::CloseWait => {
@@ -196,7 +208,8 @@ fn serve_tcp(sockets: &mut SocketSet<'_>, handle: SocketHandle, echo_buf: &mut [
         }
         State::Established => {
             while tcp.can_recv() {
-                let received = tcp.recv_slice(echo_buf).unwrap_or(0);
+                let mut echo_buf = [0u8; 1024];
+                let received = tcp.recv_slice(&mut echo_buf).unwrap_or(0);
                 if received == 0 {
                     break;
                 }
@@ -210,21 +223,12 @@ fn serve_tcp(sockets: &mut SocketSet<'_>, handle: SocketHandle, echo_buf: &mut [
     }
 }
 
-fn serve_udp(sockets: &mut SocketSet<'_>, handle: SocketHandle, echo_buf: &mut [u8]) {
+fn serve_udp(sockets: &mut SocketSet<'_>, handle: SocketHandle) {
     let udp = sockets.get_mut::<UdpSocket>(handle);
-    let mut pending = None;
     if udp.can_recv()
-        && let Ok((data, meta)) = udp.recv()
+        && let Ok((_data, _meta)) = udp.recv()
+        && !UDP_EXCHANGED.swap(true, Ordering::Relaxed)
     {
-        let endpoint = meta.endpoint;
-        let len = data.len().min(echo_buf.len());
-        echo_buf[..len].copy_from_slice(&data[..len]);
-        pending = Some((len, endpoint));
-    }
-    if let Some((len, endpoint)) = pending {
-        let _ = udp.send_slice(&echo_buf[..len], endpoint);
-        if !UDP_EXCHANGED.swap(true, Ordering::Relaxed) {
-            info!("udp echo ok");
-        }
+        info!("udp recv ok");
     }
 }
