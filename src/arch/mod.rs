@@ -1,8 +1,11 @@
 pub mod gdt;
+pub mod hal;
 pub mod idt;
 pub mod keyboard;
 pub mod lapic;
 pub mod madt;
+pub mod mmio;
+pub mod pci;
 pub mod percpu;
 pub mod pic;
 pub mod pit;

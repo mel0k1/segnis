@@ -20,7 +20,7 @@ enum Mode {
 }
 
 #[derive(Clone)]
-struct TableMapper(Mode);
+pub struct TableMapper(Mode);
 
 impl TableMapper {
     unsafe fn map_range(&self, physical_address: usize, size: usize) -> u64 {
@@ -69,6 +69,10 @@ impl AcpiHandler for TableMapper {
     }
 
     fn unmap_physical_region<T>(_region: &PhysicalMapping<Self, T>) {}
+}
+
+pub fn mapper(offset_mapper: &mut OffsetPageTable<'static>) -> TableMapper {
+    TableMapper(Mode::Physical(offset_mapper as *mut _))
 }
 
 pub fn parse(rsdp_address: usize, physical: bool) {

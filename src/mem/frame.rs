@@ -113,6 +113,27 @@ pub fn alloc() -> Option<PhysFrame<Size4KiB>> {
     })
 }
 
+pub fn alloc_contig(pages: usize) -> Option<PhysAddr> {
+    interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        loop {
+            let region = state.regions[state.region];
+            if state.cursor + pages as u64 * FRAME_BYTES <= region.end {
+                let address = state.cursor;
+                state.cursor += pages as u64 * FRAME_BYTES;
+                USED_FRAMES.fetch_add(pages as u64, Ordering::Relaxed);
+                return Some(PhysAddr::new(address));
+            }
+            if state.region + 1 < state.count {
+                state.region += 1;
+                state.cursor = state.regions[state.region].base;
+            } else {
+                return None;
+            }
+        }
+    })
+}
+
 pub fn free(frame: PhysFrame<Size4KiB>) {
     interrupts::without_interrupts(|| {
         let mut state = STATE.lock();

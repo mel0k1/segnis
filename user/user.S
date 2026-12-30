@@ -38,12 +38,11 @@ _start:
     lea buf(%rip), %rsi
     mov $128, %rdx
     mov %rbx, %rdi
-    mov $0, %rax
+    xor %rax, %rax
     syscall
     cmp $0, %rax
     jle fail_read
-    mov %rax, %rcx
-    mov %rcx, %rdx
+    mov %rax, %rdx
     mov $1, %rax
     mov $1, %rdi
     lea buf(%rip), %rsi
@@ -58,6 +57,37 @@ _start:
     mov $1, %rdi
     lea close_ok(%rip), %rsi
     mov $10, %rdx
+    syscall
+
+    lea diskpath(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_disk
+    mov %rax, %rbx
+
+    lea buf(%rip), %rsi
+    mov $128, %rdx
+    mov %rbx, %rdi
+    xor %rax, %rax
+    syscall
+    cmp $0, %rax
+    jle fail_disk
+    mov %rax, %rdx
+    mov $1, %rax
+    mov $1, %rdi
+    lea buf(%rip), %rsi
+    syscall
+
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_disk
+    mov $1, %rax
+    mov $1, %rdi
+    lea disk_ok(%rip), %rsi
+    mov $8, %rdx
     syscall
 
     mov $60, %rax
@@ -114,6 +144,16 @@ fail_close:
     mov $5, %rdi
     syscall
 
+fail_disk:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_disk(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $6, %rdi
+    syscall
+
 .data
 msg:
     .ascii "hello from userspace\n"
@@ -124,6 +164,8 @@ brk_ok:
     .ascii "brk ok\n"
 close_ok:
     .ascii "close ok\n"
+disk_ok:
+    .ascii "disk ok\n"
 bad_pid:
     .ascii "bad pid\n"
 bad_brk:
@@ -134,7 +176,11 @@ bad_read:
     .ascii "bad read\n"
 bad_close:
     .ascii "bad close\n"
+bad_disk:
+    .ascii "bad disk\n"
 hello:
-    .asciz "hello.txt"
+    .asciz "/initfs/hello.txt"
+diskpath:
+    .asciz "/fat/DISK.TXT"
 buf:
     .skip 128

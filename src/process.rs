@@ -7,7 +7,7 @@ use x86_64::structures::paging::PageTableFlags;
 
 use x86_64::VirtAddr;
 
-use crate::fs::initfs;
+use crate::fs::vfs;
 use crate::mem::aspace::AddressSpace;
 use crate::mem::frame;
 
@@ -19,7 +19,7 @@ pub const HEAP_BASE: u64 = 0x5000_0000;
 const EBADF: i64 = -9;
 
 pub struct OpenFile {
-    source: usize,
+    source: vfs::FileSource,
     offset: usize,
 }
 
@@ -83,13 +83,10 @@ pub fn activate(handle: usize) {
 }
 
 pub fn open(handle: usize, name: &str) -> Option<u64> {
-    let index = initfs::lookup(name)?;
+    let source = vfs::open(name)?;
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
-    process.fds[slot] = Some(OpenFile {
-        source: index,
-        offset: 0,
-    });
+    process.fds[slot] = Some(OpenFile { source, offset: 0 });
     Some(slot as u64)
 }
 
@@ -101,7 +98,7 @@ pub fn read(handle: usize, fd: u64, buf: &mut [u8]) -> i64 {
     let Some(file) = slot else {
         return EBADF;
     };
-    let count = initfs::read(file.source, file.offset, buf);
+    let count = vfs::read(&file.source, file.offset, buf);
     file.offset += count;
     count as i64
 }

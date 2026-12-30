@@ -14,7 +14,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           components: rustfmt, clippy
-      - run: gcc -static -nostdlib -Ttext=0x400000 user/user.S -o user.elf
+      - run: gcc -static -nostdlib -Wl,--build-id=none -Ttext=0x400000 user/user.S -o user.elf
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
 
@@ -26,17 +26,23 @@ jobs:
       - name: install host tools
         run: |
           for attempt in 1 2 3; do
-            timeout 300 sudo apt-get update && timeout 300 sudo apt-get install -y --no-install-recommends xorriso qemu-system-x86 && break
+            timeout 300 sudo apt-get update && timeout 300 sudo apt-get install -y --no-install-recommends xorriso qemu-system-x86 dosfstools mtools && break
             echo "apt attempt $attempt failed, retrying"
             sleep 10
           done
           command -v xorriso >/dev/null || { echo "xorriso missing"; exit 1; }
           command -v qemu-system-x86_64 >/dev/null || { echo "qemu missing"; exit 1; }
+      - name: build fat disk image
+        run: |
+          truncate -s 8M disk.img
+          mkfs.vfat -F 32 disk.img
+          printf "hello from fat disk\n" > DISK.TXT
+          mcopy -i disk.img DISK.TXT ::/DISK.TXT
       - run: make iso
       - name: smoke test
         run: |
           set +e
-          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -cdrom segnis.iso
+          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -drive file=disk.img,format=raw,if=virtio -cdrom segnis.iso
           code=$?
           cat serial.log
           set -e
@@ -53,6 +59,8 @@ jobs:
           grep -q "brk ok" serial.log || { echo "brk marker missing"; exit 1; }
           grep -q "hello from initfs" serial.log || { echo "initfs read marker missing"; exit 1; }
           grep -q "close ok" serial.log || { echo "close marker missing"; exit 1; }
+          grep -q "hello from fat disk" serial.log || { echo "fat read marker missing"; exit 1; }
+          grep -q "disk ok" serial.log || { echo "disk marker missing"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()

@@ -159,6 +159,12 @@ extern "C" fn _start() -> ! {
     }
     info!("tasks spawned");
 
+    if arch::pci::init(rsdp_address()) && fs::fat::init() {
+        info!("fat32 volume ok");
+    } else {
+        error!("fat32 volume missing");
+    }
+
     let Some(process_handle) = process::alloc_process() else {
         error!("no process slot");
         arch::qemu_exit(0);
