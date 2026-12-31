@@ -41,7 +41,7 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
         }
         None
     } else if let Some(rest) = path.strip_prefix("ext4/") {
-        if ext4::exists(rest) {
+        if ext4::exists(rest) || create {
             Some(FileSource::Ext4(ext4::store_path(rest)))
         } else {
             None
@@ -100,6 +100,7 @@ pub fn write(source: &mut FileSource, offset: usize, buf: &[u8]) -> usize {
             *size = file.size;
             written
         }
+        FileSource::Ext4(path) => ext4::write(path, offset as u64, buf),
         _ => 0,
     }
 }

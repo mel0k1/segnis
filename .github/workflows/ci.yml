@@ -89,6 +89,8 @@ jobs:
           grep -q "fat write ok" serial.log || { echo "fat write marker missing"; exit 1; }
           grep -q "ext4 read ok" serial.log || { echo "ext4 marker missing"; exit 1; }
           grep -q "mmap ok" serial.log || { echo "mmap marker missing"; exit 1; }
+          grep -q "ext4 write ok" serial.log || { echo "ext4 write marker missing"; exit 1; }
+          grep -q "written to ext4" serial.log || { echo "ext4 write content missing"; exit 1; }
           grep -q "hello from ext4" serial.log || { echo "ext4 content missing"; exit 1; }
           mtype -i disk.img ::/OUT.TXT | grep -q "written by user" || { echo "fat rw verify failed"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }

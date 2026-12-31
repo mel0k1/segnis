@@ -173,6 +173,55 @@ _start:
     mov $13, %rdx
     syscall
 
+    lea extnew(%rip), %rdi
+    mov $0x41, %rsi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_extwrite
+    mov %rax, %rbx
+    mov $1, %rax
+    mov %rbx, %rdi
+    lea extpayload(%rip), %rsi
+    mov $16, %rdx
+    syscall
+    cmp $16, %rax
+    jne fail_extwrite
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_extwrite
+
+    lea extnew(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_extwrite
+    mov %rax, %rbx
+    xor %rax, %rax
+    lea buf(%rip), %rsi
+    mov $128, %rdx
+    mov %rbx, %rdi
+    syscall
+    cmp $16, %rax
+    jne fail_extwrite
+    mov %rax, %rdx
+    mov $1, %rax
+    mov $1, %rdi
+    lea buf(%rip), %rsi
+    syscall
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_extwrite
+    mov $1, %rax
+    mov $1, %rdi
+    lea ext_write_ok(%rip), %rsi
+    mov $14, %rdx
+    syscall
+
     xor %rax, %rax
     lea buf(%rip), %rsi
     mov $64, %rdx
@@ -375,6 +424,16 @@ fail_ext:
     mov $12, %rdi
     syscall
 
+fail_extwrite:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_extwrite(%rip), %rsi
+    mov $13, %rdx
+    syscall
+    mov $60, %rax
+    mov $15, %rdi
+    syscall
+
 fail_sock:
     mov $1, %rax
     mov $1, %rdi
@@ -536,6 +595,14 @@ ext_read_ok:
     .ascii "ext4 read ok\n"
 mmap_ok:
     .ascii "mmap ok\n"
+ext_write_ok:
+    .ascii "ext4 write ok\n"
+bad_extwrite:
+    .ascii "bad extwrite\n"
+extnew:
+    .asciz "/ext4/NEW.TXT"
+extpayload:
+    .ascii "written to ext4\n"
 bad_mmap:
     .ascii "bad mmap\n"
 bad_ext:
