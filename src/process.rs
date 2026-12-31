@@ -398,7 +398,7 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     process.heap_top
 }
 
-pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64) -> i64 {
+pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
     if length == 0 {
         return -22;
     }
@@ -473,7 +473,7 @@ pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {
             while cursor < end {
                 let page =
                     x86_64::structures::paging::Page::containing_address(VirtAddr::new(cursor));
-                if let Ok((freed, _flush)) = unsafe { mapper.unmap(page) } {
+                if let Ok((freed, _flush)) = mapper.unmap(page) {
                     frame::free(freed);
                 }
                 cursor += 0x1000;
