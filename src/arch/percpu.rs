@@ -30,7 +30,8 @@ pub struct PerCpu {
     pub online: bool,
     pub process: usize,
     pub sched: SchedSlots,
-    kernel_stack: *mut u8,
+    pub ready: super::super::task::ReadyQueue,
+    pub kernel_stack: *mut u8,
 }
 
 impl PerCpu {
@@ -43,6 +44,7 @@ impl PerCpu {
             online: false,
             process: 0,
             sched: SchedSlots::new(),
+            ready: super::super::task::ReadyQueue::new(),
             kernel_stack: core::ptr::null_mut(),
         }
     }

@@ -355,8 +355,8 @@ pub fn setpgid(me: usize, pid: i64, pgid: i64) -> i64 {
 }
 
 fn find_handle(pid: u64) -> usize {
-    for index in 0..MAX_PROCESSES {
-        let process = unsafe { &*PROCESSES[index].0.get() };
+    for (index, slot) in PROCESSES.iter().enumerate() {
+        let process = unsafe { &*slot.0.get() };
         if process.alive && process.pid == pid {
             return index;
         }

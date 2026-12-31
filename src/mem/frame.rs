@@ -87,7 +87,106 @@ pub fn init(entries: &[&memmap::Entry]) {
     info!("frames: {} usable, {} MiB", total, total * 4 / 1024);
 }
 
+const CACHE_SIZE: usize = 16;
+
+struct FrameCache {
+    frames: [u64; CACHE_SIZE],
+    count: usize,
+}
+
+impl FrameCache {
+    const fn new() -> Self {
+        Self {
+            frames: [0; CACHE_SIZE],
+            count: 0,
+        }
+    }
+}
+
+static CACHES: [Mutex<FrameCache>; 8] = [const { Mutex::new(FrameCache::new()) }; 8];
+
+fn local_cache() -> Option<&'static Mutex<FrameCache>> {
+    let cpu = crate::arch::percpu::current();
+    if cpu.kernel_stack.is_null() {
+        return None;
+    }
+    Some(&CACHES[cpu.id])
+}
+
 pub fn alloc() -> Option<PhysFrame<Size4KiB>> {
+    if let Some(cache) = local_cache() {
+        let mut guard = cache.lock();
+        if guard.count > 0 {
+            guard.count -= 1;
+            let address = guard.frames[guard.count];
+            USED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            return PhysFrame::from_start_address(PhysAddr::new(address)).ok();
+        }
+        drop(guard);
+        let mut filled: [u64; CACHE_SIZE] = [0; CACHE_SIZE];
+        let mut count = 0usize;
+        {
+            let mut state = STATE.lock();
+            while count < CACHE_SIZE {
+                let Some(frame) = take_frame(&mut state) else {
+                    break;
+                };
+                filled[count] = frame;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        USED_FRAMES.fetch_add(count as u64, Ordering::Relaxed);
+        let mut guard = cache.lock();
+        for frame in &filled[1..count] {
+            let slot = guard.count;
+            guard.frames[slot] = *frame;
+            guard.count = slot + 1;
+        }
+        return PhysFrame::from_start_address(PhysAddr::new(filled[0])).ok();
+    }
+    alloc_global()
+}
+
+fn take_frame(state: &mut State) -> Option<u64> {
+    if state.free_count > 0 {
+        state.free_count -= 1;
+        return Some(state.free[state.free_count]);
+    }
+    while state.region < state.count {
+        let region = state.regions[state.region];
+        if state.cursor + FRAME_BYTES <= region.end {
+            let address = state.cursor;
+            state.cursor += FRAME_BYTES;
+            return Some(address);
+        }
+        state.region += 1;
+        if state.region < state.count {
+            state.cursor = state.regions[state.region].base;
+        }
+    }
+    None
+}
+
+pub fn free(frame: PhysFrame<Size4KiB>) {
+    if let Some(cache) = local_cache() {
+        let mut guard = cache.lock();
+        if guard.count < CACHE_SIZE {
+            let slot = guard.count;
+            guard.frames[slot] = frame.start_address().as_u64();
+            guard.count = slot + 1;
+            USED_FRAMES.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        drop(guard);
+        let _ = guard;
+    }
+    free_global(frame)
+}
+
+pub fn alloc_global() -> Option<PhysFrame<Size4KiB>> {
     interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
         if state.free_count > 0 {
@@ -134,7 +233,7 @@ pub fn alloc_contig(pages: usize) -> Option<PhysAddr> {
     })
 }
 
-pub fn free(frame: PhysFrame<Size4KiB>) {
+fn free_global(frame: PhysFrame<Size4KiB>) {
     interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
         if state.free_count < MAX_FREE {

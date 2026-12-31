@@ -132,8 +132,27 @@ unsafe impl Sync for PoolCell {}
 
 static POOL: PoolCell = PoolCell(UnsafeCell::new([const { None }; MAX_TASKS]));
 static POOL_LOCK: Mutex<()> = Mutex::new(());
-static READY: Mutex<VecDeque<usize>> = Mutex::new(VecDeque::new());
 static ROUND_ROBIN: AtomicUsize = AtomicUsize::new(0);
+
+pub struct ReadyQueue {
+    inner: Mutex<VecDeque<usize>>,
+}
+
+impl ReadyQueue {
+    pub const fn new() -> Self {
+        Self {
+            inner: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub fn push(&self, handle: usize) {
+        self.inner.lock().push_back(handle);
+    }
+
+    pub fn pop(&self) -> Option<usize> {
+        self.inner.lock().pop_front()
+    }
+}
 
 unsafe fn task_ref(handle: usize) -> &'static Task {
     unsafe {
@@ -150,15 +169,42 @@ unsafe fn task_mut(handle: usize) -> &'static mut Task {
 }
 
 fn pop_ready() -> Option<usize> {
-    loop {
-        let handle = READY.lock().pop_front()?;
+    let own = percpu::current().ready.pop();
+    if let Some(handle) = own {
         let finished = unsafe { task_ref(handle).finished };
         if finished {
             unsafe { free_finished(handle) };
-            continue;
+            return pop_ready();
         }
         return Some(handle);
     }
+    let online = percpu::online_cpus();
+    let own_id = percpu::current().id;
+    for step in 1..=online {
+        let victim = (own_id + step) % online;
+        if victim == own_id {
+            continue;
+        }
+        if let Some(handle) = percpu::by_cpu(victim).ready.pop() {
+            let finished = unsafe { task_ref(handle).finished };
+            if finished {
+                unsafe { free_finished(handle) };
+                return pop_ready();
+            }
+            return Some(handle);
+        }
+    }
+    None
+}
+
+pub fn push_ready(handle: usize) {
+    let online = percpu::online_cpus();
+    let cpu = if online == 0 {
+        0
+    } else {
+        ROUND_ROBIN.fetch_add(1, Ordering::Relaxed) % online
+    };
+    percpu::by_cpu(cpu).ready.push(handle);
 }
 
 unsafe fn free_finished(handle: usize) {
@@ -171,10 +217,6 @@ unsafe fn free_finished(handle: usize) {
         let layout = Layout::from_size_align(STACK_SIZE, 16).expect("task stack layout");
         dealloc(task.stack, layout);
     }
-}
-
-fn push_ready(handle: usize) {
-    READY.lock().push_back(handle);
 }
 
 fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64, process: usize) -> Option<usize> {
