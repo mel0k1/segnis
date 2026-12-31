@@ -77,7 +77,8 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
             entry.data[offset as usize..length].copy_from_slice(buf);
         }
         None => {
-            let mut data = vec![0u8; length];
+            let mut data = Vec::new();
+            data.resize(length, 0);
             data[offset as usize..length].copy_from_slice(buf);
             overlay.push(OverlayEntry {
                 path: String::from(path),
