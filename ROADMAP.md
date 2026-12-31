@@ -108,13 +108,97 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: программа на Rust, собранная под x86_64-unknown-linux-musl, работает без правок - проверяется CI (маркер musl ok).
 
-## этап 6 - качество
+## этап 10 - POSIX-обвязка файлов и дескрипторов
 
-- fuzzing syscall-интерфейса, метрики аллокатора (talc counters), счётчики фреймов в логе
+Покрытие syscall выросло до ~37 вызовов; для обычного кода на std не хватает всей файловой обвязки. Сюда:
+
+- lseek (8), pread64/pwrite64 (17/18), readv/writev (19/20), preadv/pwritev
+- fcntl (72): F_GETFD/F_SETFD/F_GETFL/F_SETFL/F_DUPFD/F_DUPFD_CLOEXEC
+- ioctl (16): TIOCGWINSZ и минимум для isatty
+- dup3 (292), pipe2 (293) с O_NONBLOCK/O_CLOEXEC
+- stat-семейство: newfstatat (262), fstat (5); i_size/i_blocks/времена из нативного ext4
+- getdents64 (217) - обход каталогов для нативного ext4 и FAT32
+- unlinkat (263), mkdirat (258), renameat2 (316) - сначала на нативном ext4: удаление дир-записи, инода, счётчиков; создание каталога
+- getcwd (79), chdir (80), openat (257) с relative-путями
+- MAX_FDS 8 -> 256 (bitmap аллокация), MAX_PROCESSES 16 -> 64
+
+Критерий: юзер-тест обходит каталог /ext4 (getdents ok), создаёт и удаляет файлы и каталог (unlink ok, mkdir ok), seek-ит файл (lseek ok); Rust-программа с std::fs читает список файлов и копирует файл без правок.
+
+## этап 11 - время и таймеры
+
+- CMOS RTC: реальное время при загрузке, wall clock в superblock-независимой структуре ядра
+- clock_gettime (228): CLOCK_REALTIME и CLOCK_MONOTONIC; gettimeofday (96)
+- TSC-калибровка против LAPIC-таймера, ns-точность monotonic
+- nanosleep (35) с реальным блокированием задачи (не spin)
+- timerfd_create/setfd/time (252/253/254), setitimer (38) + SIGALRM через сигнальный механизм этапа 5
+-(timespec-конверсии туда-обратно в u64 наносекундах без переполнения)
+
+Критерий: юзер-тест читает оба clock'а и спит через nanosleep (clock ok, sleep ok); Rust std::time::Instant/Duration работает; timerfd просыпается (timerfd ok).
+
+## этап 12 - блокирующий I/O и wait queues
+
+Сейчас всё спинится: recvfrom возвращает EAGAIN, юзер крутится, wait4 крутится sleep_ticks, futex ждёт yield-циклом. Правильная база:
+
+- wait queues: структура Wq { Mutex<Vec<TaskHandle>> }, wait_on/wake_all; задачи уходят со стека готовности, а не жгут CPU
+- pipe: блокирующее чтение/запись с O_NONBLOCK как исключением
+- tty: блокирующее чтение с IRQ от клавиатуры
+- virtio-blk/net: IRQ-driven завершение запросов вместо поллинга в драйвере
+- wait4 через wait queue родителя, futex через реальные очереди на адресе (hash bucket)
+- select (23), pselect6 (270), ppoll (271), epoll_create1 (291)/ctl (233)/wait (232) поверх wait queues
+- фоллбэки EAGAIN для O_NONBLOCK сохраняются
+
+Критерий: юзер-тест блокируется в read пустого пайпа, второй процесс будит его (block-wake ok); epoll-сервер обслуживает два сокета (epoll ok); idle CPU в qemu падает (в top хоста ядра на всех AP в hlt).
+
+## этап 13 - нити и разделяемая память
+
+- clone с CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD: новая задача в том же адресном пространстве, свой ядерный стек и user stack из аргумента
+- per-thread tid: gettid (186), set_tid_address сохраняет clear-child-tid, CLONE_CHILD_CLEARTID будит futex на адресе
+- TLS: CLONE_SETTLS ставит FS base для нити, восстановление per-task уже есть
+- futex: настоящие очереди на хэш-бакетах адресов, FUTEX_WAKE/FUTEX_WAIT_BITSET/FUTEX_REQUEUE базово
+- MAP_SHARED анонимная память между процессами, файловые mmap на ext4 через blockcache
+- robust list (set_robust_list 273) - записать, обработка при exit
+- limits: нити делят pid, счётчики процессов и стеков
+
+Критерий: Rust-программа с std::thread спавнит 4 нити, каждая печатает из своего TLS (threads ok), синхронизируется через std::sync::Mutex (futex реальный) и канал; MAP_SHARED-страница видна изменениям из обеих половин fork (shm ok).
+
+## этап 14 - procfs, устройства и отказоустойчивость ядра
+
+- devtmpfs: /dev/null, /dev/zero, /dev/random, /dev/urandom поверх VFS (сейчас только /dev/tty)
+- procfs: /proc/self -> <pid>, /proc/self/exe, /proc/self/cmdline, /proc/self/maps (по VMA), /proc/meminfo (фреймы/heap), /proc/stat
+- page fault из ring 3: не паника, а доставка SIGSEGV с si_addr (когда вне маппинга), SIGBUS для границ файлов; стековые растения по guard-странице
+- OOM-политика: проверка frame::alloc на исчерпание, возврат ENOMEM из mmap/brk вместо паники, счётчик и лог
+- CoW fork: fork размечает пользовательские страницы read-only и клонирует по записи (сейчас полная копия) - форк большой памяти ускоряется на порядки
+- ASLR: рандомизация базы PIE, heap и mmap-областей
+- panic-политика: лог + qemu exit с кодом, а не клин
+
+Критерий: юзер-тест пишет в /dev/null (devnull ok), читает /proc/meminfo (procfs ok); неверное чтение по адресу приносит SIGSEGV и wait4 показывает его (segv ok); CoW-форк процесса с 64 МБ anon-памяти быстрее полной копии в разы (cow ok).
+
+## этап 15 - TCP и unix-сокеты для пользователя
+
+- socket(AF_INET, SOCK_STREAM): connect (42), listen (50), accept4 (288), send (37)/recv (38)/sendmsg/recvmsg, getsockname/getpeername, shutdown
+- smoltcp-сокеты в fd-таблице процесса с неблокирующими и блокирующими режимами поверх wait queues этапа 12
+- AF_UNIX (1): SOCK_STREAM/SOCK_DGRAM через общие кольцевые буферы в ядре, filesystem-путь в сокетах
+- фоллбэк sendfile на сокеты
+
+Критерий: юзер-тест стучится TCP на хост (hostfwd) и обменивается эхом (tcp user ok), вторая пара процессов гоняет AF_UNIX (unixsock ok); Rust TcpStream::connect в госте работает без правок.
+
+## этап 16 - динамическая линковка и vDSO
+
+- PT_INTERP: загрузка ld-musl-x86_64.so.1, перенос стека, обработка relocations в ядре или через загрузку линкера как ET_DYN-образа с передачей управления ему
+- vDSO: страница ядра в адресном пространстве с clock_gettime/gettimeofday/time - musl и glibc уходят с syscall
+- динамический Rust/программы с glibc как долгосрочная цель: это диагност ветки ABI
+
+Критерий: динамический musl-бинарь (dynamically-linked) запускается и печатает приветствие (ldso ok); vDSO clock_gettime используется при подмене syscall-таблицы (vdso ok).
+
+## этап 17 - качество
+
+- fuzzing syscall-интерфейса: мусорные указатели, отрицательные длины, несуществующие fd, конкурирующие fork/exec на всех AP
+- метрики аллокатора (talc counters), счётчики фреймов в логе, проверка утечек фреймов после munmap/munmap-vmas/exit
 - профилирование и уменьшение латентности тика
+- повторяемый стресс: цикл fork/exec/wait с сетью и ext4-записью на 10k итераций в CI-режиме
 - по желанию: формальные инварианты в духе seL4
 
-Критерий: сутки стресс-теста в qemu без паник и без расхождений в счётчиках памяти.
+Критерий: сутки стресс-теста в qemu без паник и без расхождений в счётчиках памяти; fuzzing не находит паник по любому входу syscall.
 
 ## литература
 
