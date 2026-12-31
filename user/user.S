@@ -222,7 +222,7 @@ ext_read_retry:
     mov %rbx, %rdi
     syscall
     cmp $16, %rax
-    jl ext_read_wait
+    jl ext_reopen
     lea buf(%rip), %rsi
     lea extpayload(%rip), %rdi
     mov $16, %rcx
@@ -230,24 +230,27 @@ verify_loop:
     mov (%rsi), %al
     cmp (%rdi), %al
     je verify_next
-    mov $3000000, %rdx
-ext_read_spin:
-    dec %rdx
-    jnz ext_read_spin
-    dec %rbp
-    jnz ext_read_retry
-    jmp fail_extwrite
+    jmp ext_reopen
 verify_next:
     inc %rsi
     inc %rdi
     dec %rcx
     jnz verify_loop
     jmp ext_verified
-ext_read_wait:
+ext_reopen:
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    lea extnew(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_extwrite
+    mov %rax, %rbx
     mov $3000000, %rdx
-ext_read_spin2:
+ext_read_spin:
     dec %rdx
-    jnz ext_read_spin2
+    jnz ext_read_spin
     dec %rbp
     jnz ext_read_retry
     jmp fail_extwrite

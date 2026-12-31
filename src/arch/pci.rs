@@ -144,6 +144,22 @@ pub fn disk_count() -> usize {
 }
 
 pub fn write_sector(disk: usize, lba: u64, buf: &[u8]) -> bool {
+    let mut attempt = 0;
+    loop {
+        if raw_write_sector(disk, lba, buf) {
+            let mut back = [0u8; 512];
+            if read_sector(disk, lba, &mut back) && &back[..] == buf {
+                return true;
+            }
+        }
+        attempt += 1;
+        if attempt >= 3 {
+            return false;
+        }
+    }
+}
+
+fn raw_write_sector(disk: usize, lba: u64, buf: &[u8]) -> bool {
     unsafe {
         let slot = &mut (*BLK.0.get())[disk];
         let Some(blk) = slot.as_mut() else {

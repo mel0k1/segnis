@@ -2,6 +2,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Debug;
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use ext4_view::{Ext4, Ext4Read};
 use log::info;
 use spin::Mutex;
@@ -55,6 +56,7 @@ unsafe impl Sync for FsCell {}
 
 static FS: FsCell = FsCell(UnsafeCell::new(None));
 static FS_LOCK: Mutex<()> = Mutex::new(());
+static WRITE_CACHE: Mutex<Vec<(alloc::string::String, Vec<u8>)>> = Mutex::new(Vec::new());
 
 pub fn mount() -> bool {
     for disk in [1usize, 0] {
@@ -119,6 +121,18 @@ pub fn exists(path: &str) -> bool {
 }
 
 pub fn read(path: &str, offset: u64, buf: &mut [u8]) -> usize {
+    {
+        let cache = WRITE_CACHE.lock();
+        if let Some(entry) = cache.iter().find(|entry| entry.0.as_str() == path) {
+            let start = offset as usize;
+            if start >= entry.1.len() {
+                return 0;
+            }
+            let count = buf.len().min(entry.1.len() - start);
+            buf[..count].copy_from_slice(&entry.1[start..start + count]);
+            return count;
+        }
+    }
     let _guard = FS_LOCK.lock();
     unsafe {
         let Some(volume) = (*FS.0.get()).as_ref() else {
@@ -333,6 +347,16 @@ fn dir_lookup(disk: usize, geo: &Geometry, name: &str) -> Option<u32> {
                 break;
             }
             let name_len = block[offset + 6] as usize;
+            if entry_ino != 0 {
+                log::debug!(
+                    "dir entry at {} ino {} len {} rec {} name {:?}",
+                    offset,
+                    entry_ino,
+                    name_len,
+                    rec_len,
+                    core::str::from_utf8(&block[offset + 8..offset + 8 + name_len.min(12)])
+                );
+            }
             if entry_ino != 0 && name_len == name.len() {
                 let candidate = &block[offset + 8..offset + 8 + name_len];
                 if candidate == name.as_bytes() {
@@ -379,8 +403,9 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
             block[tail + 7] = 1;
             block[tail + 8..tail + 8 + name.len()].copy_from_slice(name.as_bytes());
             let (first, second) = split_block(&block);
-            return pci::write_sector(disk, (start) as u64 * 2, &first)
+            let ok = pci::write_sector(disk, (start) as u64 * 2, &first)
                 && pci::write_sector(disk, (start) as u64 * 2 + 1, &second);
+            return ok;
         }
         offset += rec_len;
     }
@@ -415,15 +440,15 @@ pub fn native_create(path: &str) -> bool {
             return false;
         };
         let ino = bit + 1;
-        log::debug!("native create bit {} ino {}", bit, ino);
         let mut inode = [0u8; 256];
         inode[0..2].copy_from_slice(&0x81A4u16.to_le_bytes());
-        inode[6..8].copy_from_slice(&1u16.to_le_bytes());
+        inode[26..28].copy_from_slice(&1u16.to_le_bytes());
         inode[32..36].copy_from_slice(&EXTENTS_FL.to_le_bytes());
         inode[40] = 0x0A;
         inode[41] = 0xF3;
         inode[44] = 4;
-        inode[54..56].copy_from_slice(&1u16.to_le_bytes());
+        inode[56..58].copy_from_slice(&1u16.to_le_bytes());
+        inode[60..64].copy_from_slice(&0u32.to_le_bytes());
         let real_ino = ino;
         let ok = inode_write(geo.disk, &geo, real_ino, &inode)
             && dir_insert(geo.disk, &geo, path, real_ino);
@@ -582,7 +607,6 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
     let Some(ino) = dir_lookup(disk, &geo, path) else {
         return 0;
     };
-    log::debug!("native write ino {} path {}", ino, path);
     let mut inode = [0u8; 256];
     if !inode_read(disk, &geo, ino, &mut inode) {
         return 0;
