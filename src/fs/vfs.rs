@@ -118,7 +118,3 @@ pub fn close(source: &FileSource) {
         _ => {}
     }
 }
-
-pub fn dup(source: &FileSource) -> Option<FileSource> {
-    Some(source.clone())
-}
