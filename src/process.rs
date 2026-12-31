@@ -17,8 +17,8 @@ use crate::task::ForkFrame;
 use x86_64::structures::paging::PageTable;
 use x86_64::structures::paging::page_table::PageTableEntry;
 
-const MAX_PROCESSES: usize = 16;
-const MAX_FDS: usize = 8;
+const MAX_PROCESSES: usize = 64;
+const MAX_FDS: usize = 256;
 pub const KERNEL_PROCESS: usize = 0;
 pub const HEAP_BASE: u64 = 0x5000_0000;
 pub const HEAP_LIMIT: u64 = 0x5800_0000;
@@ -38,6 +38,24 @@ const EBADF: i64 = -9;
 pub struct OpenFile {
     source: vfs::FileSource,
     offset: usize,
+    fd_flags: u32,
+    file_flags: u32,
+}
+
+pub const FD_CLOEXEC: u32 = 1;
+pub const O_CLOEXEC: u32 = 0x80000;
+pub const O_NONBLOCK: u32 = 0x800;
+pub const O_APPEND: u32 = 0x400;
+pub const O_TRUNC: u32 = 0x200;
+pub const O_CREAT: u32 = 0x40;
+
+fn make_open_file(source: vfs::FileSource, file_flags: u32) -> OpenFile {
+    OpenFile {
+        source,
+        offset: 0,
+        fd_flags: (file_flags & O_CLOEXEC) >> 19,
+        file_flags: file_flags & !O_CLOEXEC,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -131,6 +149,8 @@ pub fn alloc_process() -> Option<usize> {
                 *fd = Some(OpenFile {
                     source: vfs::FileSource::Tty,
                     offset: 0,
+                    fd_flags: 0,
+                    file_flags: 2,
                 });
             }
             *process = Process {
@@ -662,11 +682,15 @@ pub fn activate(handle: usize) {
     unsafe { (*PROCESSES[handle].0.get()).space.activate() };
 }
 
-pub fn open(handle: usize, name: &str, create: bool) -> Option<u64> {
-    let source = vfs::open(name, create)?;
+pub fn open(handle: usize, name: &str, flags: u32) -> Option<u64> {
+    let create = flags & O_CREAT != 0;
+    let mut source = vfs::open(name, create)?;
+    if flags & O_TRUNC != 0 {
+        vfs::truncate(&mut source);
+    }
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
-    process.fds[slot] = Some(OpenFile { source, offset: 0 });
+    process.fds[slot] = Some(make_open_file(source, flags));
     Some(slot as u64)
 }
 
@@ -677,34 +701,114 @@ pub fn pipefds(handle: usize, ids: (usize, usize)) -> Option<(u64, u64)> {
     process.fds[first] = Some(OpenFile {
         source: vfs::FileSource::PipeRead(ids.0),
         offset: 0,
+        fd_flags: 0,
+        file_flags: 0,
     });
     process.fds[second] = Some(OpenFile {
         source: vfs::FileSource::PipeWrite(ids.1),
         offset: 0,
+        fd_flags: 0,
+        file_flags: 1,
     });
     Some((first as u64, second as u64))
 }
 
 pub fn dup_fd(handle: usize, fd: u64) -> Option<u64> {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
-    let source = process.fds.get(fd as usize)?.as_ref()?.source.clone();
+    let file = process.fds.get(fd as usize)?.as_ref()?.clone();
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
-    process.fds[slot] = Some(OpenFile { source, offset: 0 });
+    process.fds[slot] = Some(file);
+    Some(slot as u64)
+}
+
+pub fn dup_fd_from(handle: usize, fd: u64, min_fd: u64, cloexec: bool) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mut file = process.fds.get(fd as usize)?.as_ref()?.clone();
+    if cloexec {
+        file.fd_flags |= FD_CLOEXEC;
+    }
+    let start = (min_fd as usize).max(0);
+    let slot = (start..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(file);
     Some(slot as u64)
 }
 
 pub fn dup2_fd(handle: usize, fd: u64, new_fd: u64) -> Option<u64> {
+    dup2_fd_flags(handle, fd, new_fd, 0)
+}
+
+pub fn dup2_fd_flags(handle: usize, fd: u64, new_fd: u64, file_flags: u32) -> Option<u64> {
     if new_fd >= MAX_FDS as u64 {
         return None;
     }
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
-    let source = process.fds.get(fd as usize)?.as_ref()?.source.clone();
+    let mut file = process.fds.get(fd as usize)?.as_ref()?.clone();
     if let Some(existing) = &mut process.fds[new_fd as usize] {
         vfs::close(&existing.source);
     }
-    let wrapped = OpenFile { source, offset: 0 };
-    process.fds[new_fd as usize] = Some(wrapped);
+    if file_flags & O_CLOEXEC != 0 {
+        file.fd_flags |= FD_CLOEXEC;
+    }
+    process.fds[new_fd as usize] = Some(file);
     Some(new_fd)
+}
+
+pub fn fd_offset(handle: usize, fd: u64) -> Option<u64> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    let file = process.fds.get(fd as usize)?.as_ref()?;
+    Some(file.offset as u64)
+}
+
+pub fn fd_seek(handle: usize, fd: u64, offset: u64) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let file = process.fds.get_mut(fd as usize)?.as_mut()?;
+    file.offset = offset as usize;
+    Some(offset)
+}
+
+pub fn fd_flags_get(handle: usize, fd: u64) -> Option<u32> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    Some(process.fds.get(fd as usize)?.as_ref()?.fd_flags)
+}
+
+pub fn fd_flags_set(handle: usize, fd: u64, flags: u32) -> bool {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let Some(file) = process
+        .fds
+        .get_mut(fd as usize)
+        .and_then(|slot| slot.as_mut())
+    else {
+        return false;
+    };
+    file.fd_flags = flags & FD_CLOEXEC;
+    true
+}
+
+pub fn file_flags_get(handle: usize, fd: u64) -> Option<u32> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    Some(process.fds.get(fd as usize)?.as_ref()?.file_flags)
+}
+
+pub fn file_flags_set(handle: usize, fd: u64, flags: u32) -> bool {
+    const SETTABLE: u32 = O_APPEND | O_NONBLOCK | 0x2000 | 0x40 | 0x100000;
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let Some(file) = process
+        .fds
+        .get_mut(fd as usize)
+        .and_then(|slot| slot.as_mut())
+    else {
+        return false;
+    };
+    file.file_flags = (file.file_flags & !SETTABLE) | (flags & SETTABLE);
+    true
+}
+
+pub fn file_flags_add(handle: usize, fd: u64, flags: u32) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mut file = process.fds.get(fd as usize)?.as_ref()?.clone();
+    file.file_flags |= flags;
+    process.fds[fd as usize] = Some(file);
+    Some(fd)
 }
 
 pub fn fd_open(handle: usize, fd: u64) -> bool {
@@ -724,21 +828,14 @@ pub fn fd_source(handle: usize, fd: u64) -> Option<vfs::FileSource> {
         .map(|file| file.source.clone())
 }
 
-pub fn fd_offset(handle: usize, fd: u64) -> Option<u64> {
-    let process = unsafe { &*PROCESSES[handle].0.get() };
-    process
-        .fds
-        .get(fd as usize)?
-        .as_ref()
-        .map(|file| file.offset as u64)
-}
-
 pub fn open_udp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
     process.fds[slot] = Some(OpenFile {
         source: vfs::FileSource::Udp(socket),
         offset: 0,
+        fd_flags: 0,
+        file_flags: 2,
     });
     Some(slot as u64)
 }

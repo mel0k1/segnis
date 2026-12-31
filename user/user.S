@@ -29,6 +29,7 @@ _start:
     syscall
 
     lea hello(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -60,6 +61,7 @@ _start:
     syscall
 
     lea diskpath(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -145,6 +147,7 @@ _start:
     syscall
 
     lea extpath(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -209,6 +212,7 @@ _start:
     syscall
 
     lea extnew(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -242,6 +246,7 @@ ext_reopen:
     mov $3, %rax
     syscall
     lea extnew(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -290,6 +295,7 @@ ext_verified:
     syscall
 
     lea devtty(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -426,6 +432,7 @@ parent_path:
     syscall
 
     lea msgpath(%rip), %rdi
+    xor %rsi, %rsi
     mov $2, %rax
     syscall
     cmp $0, %rax
@@ -449,6 +456,87 @@ parent_path:
     mov $1, %rdi
     lea sendfile_ok(%rip), %rsi
     mov $12, %rdx
+    syscall
+
+    lea extpath(%rip), %rdi
+    xor %rsi, %rsi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_lseek
+    mov %rax, %rbx
+    mov $2, %rdx
+    xor %rsi, %rsi
+    mov %rbx, %rdi
+    mov $8, %rax
+    syscall
+    cmp $16, %rax
+    jne fail_lseek
+    mov $6, %rsi
+    xor %rdx, %rdx
+    mov %rbx, %rdi
+    mov $8, %rax
+    syscall
+    cmp $6, %rax
+    jne fail_lseek
+    lea buf(%rip), %rsi
+    mov $4, %rdx
+    mov %rbx, %rdi
+    xor %rax, %rax
+    syscall
+    cmp $4, %rax
+    jne fail_lseek
+    lea buf(%rip), %rsi
+    lea lseekcheck(%rip), %rdi
+    mov $4, %rcx
+lseek_verify:
+    mov (%rsi), %al
+    cmp (%rdi), %al
+    jne fail_lseek
+    inc %rsi
+    inc %rdi
+    dec %rcx
+    jnz lseek_verify
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea lseek_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+
+    lea extpath(%rip), %rdi
+    xor %rsi, %rsi
+    mov $2, %rax
+    syscall
+    mov %rax, %rbx
+    lea buf(%rip), %rsi
+    mov $5, %rdx
+    mov $11, %r10
+    mov %rbx, %rdi
+    mov $17, %rax
+    syscall
+    cmp $5, %rax
+    jne fail_lseek
+    lea buf(%rip), %rsi
+    lea preadcheck(%rip), %rdi
+    mov $5, %rcx
+pread_verify:
+    mov (%rsi), %al
+    cmp (%rdi), %al
+    jne fail_lseek
+    inc %rsi
+    inc %rdi
+    dec %rcx
+    jnz pread_verify
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea pread_ok(%rip), %rsi
+    mov $10, %rdx
     syscall
 
     mov $0x1002, %rdi
@@ -968,6 +1056,16 @@ fail_disk:
     mov $6, %rdi
     syscall
 
+fail_lseek:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_lseek(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $28, %rdi
+    syscall
+
 fail_tls:
     mov $1, %rax
     mov $1, %rdi
@@ -1187,6 +1285,16 @@ fat_write_ok:
     .ascii "fat write ok\n"
 bad_fatwrite:
     .ascii "bad fatwrite\n"
+lseekcheck:
+    .ascii "from"
+preadcheck:
+    .ascii "ext4\n"
+lseek_ok:
+    .ascii "lseek ok\n"
+pread_ok:
+    .ascii "pread ok\n"
+bad_lseek:
+    .ascii "bad lseek\n"
 tlsbuf:
     .skip 64
 tls_ok:

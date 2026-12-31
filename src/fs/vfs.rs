@@ -110,6 +110,37 @@ pub fn write(source: &mut FileSource, offset: usize, buf: &[u8]) -> usize {
     }
 }
 
+pub fn size(source: &FileSource) -> Option<u64> {
+    match source {
+        FileSource::Initfs(index) => Some(initfs::data(*index).len() as u64),
+        FileSource::Fat { size, .. } => Some(*size as u64),
+        FileSource::Ext4(path) => ext4::size(path),
+        _ => None,
+    }
+}
+
+pub fn truncate(source: &mut FileSource) {
+    match source {
+        FileSource::Fat {
+            cluster,
+            size,
+            dir_lba,
+            dir_slot,
+        } => {
+            let mut file = fat::File {
+                cluster: *cluster,
+                size: *size,
+                dir_lba: *dir_lba,
+                dir_slot: *dir_slot,
+            };
+            fat::truncate(&mut file);
+            *size = file.size;
+        }
+        FileSource::Ext4(path) => ext4::truncate(path),
+        _ => {}
+    }
+}
+
 pub fn close(source: &FileSource) {
     match source {
         FileSource::Udp(handle) => crate::net::remove_socket(*handle),

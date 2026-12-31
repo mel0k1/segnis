@@ -465,6 +465,86 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
     false
 }
 
+pub fn size(path: &str) -> Option<u64> {
+    let guard = GEO.lock();
+    let geo = guard.as_ref()?;
+    let ino = dir_lookup(geo.disk, geo, path)?;
+    let mut inode = [0u8; 256];
+    if !inode_read(geo.disk, geo, ino, &mut inode) {
+        return None;
+    }
+    let size = u32::from_le_bytes([inode[4], inode[5], inode[6], inode[7]]) as u64;
+    Some(size)
+}
+
+fn bitmap_free(
+    disk: usize,
+    geo: &Geometry,
+    bitmap: u32,
+    bit: u32,
+    desc_offset_free: usize,
+) -> bool {
+    let mut block = [0u8; BLOCK];
+    if !read_block(disk, bitmap, &mut block) {
+        return false;
+    }
+    block[(bit / 8) as usize] &= !(1 << (bit % 8));
+    if !write_block(disk, bitmap, &block) {
+        return false;
+    }
+    let mut desc = [0u8; BLOCK];
+    if !read_block(disk, geo.desc_block, &mut desc) {
+        return false;
+    }
+    let count = u16::from_le_bytes([desc[desc_offset_free], desc[desc_offset_free + 1]]);
+    let count = count.saturating_add(1);
+    desc[desc_offset_free..desc_offset_free + 2].copy_from_slice(&count.to_le_bytes());
+    write_block(disk, geo.desc_block, &desc)
+}
+
+pub fn truncate(path: &str) {
+    let Some(geo) = GEO.lock().as_ref().cloned() else {
+        return;
+    };
+    let disk = geo.disk;
+    let Some(ino) = dir_lookup(disk, &geo, path) else {
+        return;
+    };
+    let mut inode = [0u8; 256];
+    if !inode_read(disk, &geo, ino, &mut inode) {
+        return;
+    }
+    let entries = u16::from_le_bytes([inode[42], inode[43]]) as usize;
+    let mut freed = 0u32;
+    for index in 0..entries {
+        let entry = 52 + index * 12;
+        let len = u16::from_le_bytes([inode[entry + 4], inode[entry + 5]]) as u32;
+        let start = u32::from_le_bytes([
+            inode[entry + 8],
+            inode[entry + 9],
+            inode[entry + 10],
+            inode[entry + 11],
+        ]);
+        for step in 0..len {
+            let bit = start + step - geo.first_data_block;
+            if bitmap_free(disk, &geo, geo.block_bitmap, bit, 12) {
+                freed += 1;
+            }
+        }
+        inode[entry + 4] = 0;
+        inode[entry + 5] = 0;
+    }
+    if freed > 0 {
+        sb_free_blocks(disk, freed);
+    }
+    inode[4..8].copy_from_slice(&0u32.to_le_bytes());
+    inode[42..44].copy_from_slice(&0u16.to_le_bytes());
+    if inode_write(disk, &geo, ino, &inode) {
+        blockcache::flush(disk);
+        remount();
+    }
+}
+
 pub fn exists_disk(path: &str) -> bool {
     let guard = GEO.lock();
     let Some(geo) = guard.as_ref() else {

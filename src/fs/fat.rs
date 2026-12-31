@@ -489,6 +489,18 @@ pub fn write(file: &mut File, offset: usize, buf: &[u8]) -> usize {
     written
 }
 
+pub fn truncate(file: &mut File) {
+    let mut cluster = file.cluster;
+    while (2..CHAIN_END).contains(&cluster) {
+        let next = next_cluster(cluster);
+        write_fat_entry(cluster, 0);
+        cluster = next;
+    }
+    if update_entry_size(file, 0) {
+        file.size = 0;
+    }
+}
+
 fn update_entry_cluster(file: &File, cluster: u32) -> bool {
     rmw_sector(file.dir_lba, |sector| {
         let entry = &mut sector[file.dir_slot * DIR_ENTRY_SIZE..];

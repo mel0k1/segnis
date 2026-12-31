@@ -119,7 +119,16 @@ extern "C" fn sys_dispatch(
         2 => sys_open(a1, a2),
         0 => sys_read(a1, a2, a3),
         3 => sys_close(a1),
+        8 => sys_lseek(a1, a2 as i64, a3),
         12 => sys_brk(a1),
+        16 => sys_ioctl(a1, a2, a3),
+        17 => sys_pread(a1, a2, a3, a4),
+        18 => sys_pwrite(a1, a2, a3, a4),
+        19 => sys_readv(a1, a2, a3),
+        20 => sys_writev(a1, a2, a3),
+        72 => sys_fcntl(a1, a2, a3),
+        292 => sys_dup3(a1, a2, a3),
+        293 => sys_pipe2(a1, a2),
         39 => sys_getpid(),
         9 => sys_mmap(a1, a2, a3, a4),
         10 => sys_mprotect(a1, a2, a3),
@@ -923,11 +932,237 @@ fn sys_open(path: u64, flags: u64) -> i64 {
         Ok(name) => name,
         Err(errno) => return errno,
     };
-    let create = flags & 0x40 != 0;
-    match process::open(current_process(), name, create) {
+    match process::open(current_process(), name, flags as u32) {
         Some(fd) => fd as i64,
         None => -2,
     }
+}
+
+fn sys_lseek(fd: u64, offset: i64, whence: u64) -> i64 {
+    const ESPIPE: i64 = -29;
+    let me = current_process();
+    let source = match process::fd_source(me, fd) {
+        Some(source) => source,
+        None => return EBADF,
+    };
+    if vfs_size(&source).is_none() {
+        return ESPIPE;
+    }
+    let cur = process::fd_offset(me, fd).unwrap_or(0);
+    let target: i64 = match whence {
+        0 => offset,
+        1 => cur as i64 + offset,
+        2 => {
+            let size = vfs_size(&source).unwrap_or(0) as i64;
+            size + offset
+        }
+        _ => return -22,
+    };
+    if target < 0 {
+        return -22;
+    }
+    if process::fd_seek(me, fd, target as u64).is_none() {
+        return EBADF;
+    }
+    target
+}
+
+fn vfs_size(source: &crate::fs::vfs::FileSource) -> Option<u64> {
+    crate::fs::vfs::size(source)
+}
+
+fn sys_pread(fd: u64, buf: u64, count: u64, offset: u64) -> i64 {
+    if !user_range(buf, count) {
+        return EFAULT;
+    }
+    let me = current_process();
+    let Some(source) = process::fd_source(me, fd) else {
+        return EBADF;
+    };
+    let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
+    crate::fs::vfs::read(&source, offset as usize, bytes)
+}
+
+fn sys_pwrite(fd: u64, buf: u64, count: u64, offset: u64) -> i64 {
+    if !user_range(buf, count) {
+        return EFAULT;
+    }
+    let me = current_process();
+    let Some(source) = process::fd_source(me, fd) else {
+        return EBADF;
+    };
+    let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
+    crate::fs::vfs::write(&mut { source }, offset as usize, bytes) as i64
+}
+
+fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
+    if iovcnt == 0 || iovcnt > 1024 {
+        return -22;
+    }
+    let me = current_process();
+    let source = match process::fd_source(me, fd) {
+        Some(source) => source,
+        None => return EBADF,
+    };
+    let mut offset = process::fd_offset(me, fd).unwrap_or(0);
+    let mut total = 0i64;
+    for index in 0..iovcnt {
+        let entry = iov_ptr + index * 16;
+        if !user_range(entry, 16) {
+            return total.max(EFAULT);
+        }
+        let base = unsafe { (entry as *const u64).read_volatile() };
+        let len = unsafe { ((entry + 8) as *const u64).read_volatile() };
+        if len == 0 {
+            continue;
+        }
+        if !user_range(base, len) {
+            return total.max(EFAULT);
+        }
+        let want = len as usize;
+        let mut chunk = alloc::vec![0u8; want];
+        let got = crate::fs::vfs::read(&source, offset as usize, &mut chunk);
+        if got > 0 {
+            let got = got as usize;
+            unsafe {
+                (base as *mut u8).copy_from_nonoverlapping(chunk.as_ptr(), got);
+            }
+            offset += got as u64;
+            total += got as i64;
+        }
+        if got < want as i64 {
+            break;
+        }
+    }
+    let _ = process::fd_seek(me, fd, offset);
+    total
+}
+
+fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
+    if iovcnt == 0 || iovcnt > 1024 {
+        return -22;
+    }
+    let me = current_process();
+    let mut source = match process::fd_source(me, fd) {
+        Some(source) => source,
+        None => return EBADF,
+    };
+    let mut offset = process::fd_offset(me, fd).unwrap_or(0);
+    let mut total = 0i64;
+    for index in 0..iovcnt {
+        let entry = iov_ptr + index * 16;
+        if !user_range(entry, 16) {
+            return total.max(EFAULT);
+        }
+        let base = unsafe { (entry as *const u64).read_volatile() };
+        let len = unsafe { ((entry + 8) as *const u64).read_volatile() };
+        if len == 0 {
+            continue;
+        }
+        if !user_range(base, len) {
+            return total.max(EFAULT);
+        }
+        let bytes = unsafe { slice::from_raw_parts(base as *const u8, len as usize) };
+        let written = crate::fs::vfs::write(&mut source, offset as usize, bytes);
+        offset += written as u64;
+        total += written as i64;
+        if (written as u64) < len {
+            break;
+        }
+    }
+    let _ = process::fd_seek(me, fd, offset);
+    total
+}
+
+fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
+    let me = current_process();
+    match cmd {
+        0 | 1030 => match process::dup_fd_from(me, fd, arg, cmd == 1030) {
+            Some(new_fd) => new_fd as i64,
+            None => EBADF,
+        },
+        1 => process::fd_flags_get(me, fd).map_or(EBADF, |flags| flags as i64),
+        2 => {
+            if process::fd_flags_set(me, fd, arg as u32) {
+                0
+            } else {
+                EBADF
+            }
+        }
+        3 => process::file_flags_get(me, fd).map_or(EBADF, |flags| flags as i64),
+        4 => {
+            if process::file_flags_set(me, fd, arg as u32) {
+                0
+            } else {
+                EBADF
+            }
+        }
+        _ => -22,
+    }
+}
+
+fn sys_ioctl(fd: u64, cmd: u64, arg: u64) -> i64 {
+    const ENOTTY: i64 = -25;
+    let me = current_process();
+    let Some(source) = process::fd_source(me, fd) else {
+        return EBADF;
+    };
+    let is_tty = matches!(source, crate::fs::vfs::FileSource::Tty);
+    match cmd {
+        0x5401 => {
+            if !is_tty || !user_range(arg, 36) {
+                return ENOTTY;
+            }
+            unsafe {
+                core::ptr::write_bytes(arg as *mut u8, 0, 36);
+            }
+            0
+        }
+        0x5413 => {
+            if !is_tty || !user_range(arg, 8) {
+                return ENOTTY;
+            }
+            unsafe {
+                (arg as *mut u16).write_volatile(24);
+                ((arg + 2) as *mut u16).write_volatile(80);
+                ((arg + 4) as *mut u16).write_volatile(0);
+                ((arg + 6) as *mut u16).write_volatile(0);
+            }
+            0
+        }
+        _ => ENOTTY,
+    }
+}
+
+fn sys_dup3(fd: u64, new_fd: u64, flags: u64) -> i64 {
+    if flags & !0x80000 != 0 || fd == new_fd {
+        return -22;
+    }
+    match process::dup2_fd_flags(current_process(), fd, new_fd, flags as u32) {
+        Some(result) => result as i64,
+        None => EBADF,
+    }
+}
+
+fn sys_pipe2(fds_ptr: u64, flags: u64) -> i64 {
+    if flags & !0x800 != 0 {
+        return -22;
+    }
+    if !user_range(fds_ptr, 8) {
+        return EFAULT;
+    }
+    let Some((read_fd, write_fd)) = process::pipefds(current_process(), crate::fs::pipe::create())
+    else {
+        return -24;
+    };
+    if flags & 0x800 != 0 {
+        let _ = process::file_flags_add(current_process(), read_fd, 0x800);
+    }
+    unsafe {
+        (fds_ptr as *mut u32).write_volatile(read_fd as u32);
+        ((fds_ptr + 4) as *mut u32).write_volatile(write_fd as u32);
+    }
+    0
 }
 
 fn sys_read(fd: u64, buf: u64, count: u64) -> i64 {
