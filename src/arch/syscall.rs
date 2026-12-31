@@ -129,6 +129,7 @@ extern "C" fn sys_dispatch(
 
         49 => sys_bind(a1, a2, a3),
         57 => sys_fork(frame),
+        59 => sys_execve(frame, a1, a2, a3),
         60 => sys_exit(a1),
         61 => sys_wait4(a1 as i64, a2),
         _ => ENOSYS,
@@ -325,6 +326,114 @@ fn sys_fork(frame: *mut u64) -> i64 {
         Some(pid) => pid as i64,
         None => -12,
     }
+}
+
+fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, _envp: u64) -> i64 {
+    const ENOEXEC: i64 = -8;
+    let path = match read_user_str(path_ptr) {
+        Ok(path) => path,
+        Err(errno) => return errno,
+    };
+    let Some(source) = crate::fs::vfs::open(path, false) else {
+        return -2;
+    };
+    let mut bytes = alloc::vec::Vec::new();
+    match &source {
+        crate::fs::vfs::FileSource::Initfs(index) => {
+            bytes.extend_from_slice(crate::fs::initfs::data(*index));
+        }
+        crate::fs::vfs::FileSource::Fat {
+            cluster,
+            size,
+            dir_lba,
+            dir_slot,
+        } => {
+            let file = crate::fs::fat::File {
+                cluster: *cluster,
+                size: *size,
+                dir_lba: *dir_lba,
+                dir_slot: *dir_slot,
+            };
+            let mut offset = 0usize;
+            loop {
+                let mut chunk = [0u8; 512];
+                let count = crate::fs::fat::read(&file, offset, &mut chunk);
+                if count == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+                offset += count;
+            }
+        }
+        crate::fs::vfs::FileSource::Ext4(path) => {
+            let mut offset = 0u64;
+            loop {
+                let mut chunk = [0u8; 512];
+                let count = crate::fs::ext4::read(path, offset, &mut chunk);
+                if count == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+                offset += count as u64;
+            }
+        }
+        _ => return ENOEXEC,
+    }
+    if bytes.is_empty() {
+        return ENOEXEC;
+    }
+    let args = match read_user_args(argv_ptr) {
+        Ok(args) => args,
+        Err(errno) => return errno,
+    };
+    let me = current_process();
+    process::prepare_exec(me);
+    let Some((entry, _stack_top)) = crate::user::load(&bytes, me) else {
+        return ENOEXEC;
+    };
+    let Some(new_rsp) = process::write_exec_stack(me, &args) else {
+        return ENOEXEC;
+    };
+    unsafe {
+        frame.add(12).write(0);
+        frame.add(14).write(entry);
+        frame.add(17).write(new_rsp);
+    }
+    0
+}
+
+fn read_user_args(argv_ptr: u64) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, i64> {
+    if argv_ptr == 0 {
+        return Ok(alloc::vec::Vec::new());
+    }
+    let mut args = alloc::vec::Vec::new();
+    let mut index = 0u64;
+    loop {
+        let slot = argv_ptr + index * 8;
+        if !user_range(slot, 8) {
+            return Err(EFAULT);
+        }
+        let pointer = unsafe { (slot as *const u64).read_volatile() };
+        if pointer == 0 {
+            break;
+        }
+        let mut arg = alloc::vec::Vec::new();
+        let mut cursor = pointer;
+        while cursor < pointer + 256 {
+            if !user_range(cursor, 1) {
+                return Err(EFAULT);
+            }
+            let byte = unsafe { (cursor as *const u8).read_volatile() };
+            if byte == 0 {
+                break;
+            }
+            arg.push(byte);
+            cursor += 1;
+        }
+        args.push(arg);
+        index += 1;
+    }
+    Ok(args)
 }
 
 fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {

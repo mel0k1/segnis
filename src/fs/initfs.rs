@@ -3,7 +3,7 @@ pub struct File {
     pub data: &'static [u8],
 }
 
-static FILES: [File; 2] = [
+static FILES: [File; 3] = [
     File {
         name: "hello.txt",
         data: b"hello from initfs\n",
@@ -12,7 +12,18 @@ static FILES: [File; 2] = [
         name: "message.txt",
         data: b"the segnis kernel ships a tiny initfs\n",
     },
+    File {
+        name: "HELLO.BIN",
+        data: include_bytes!("../../app.elf"),
+    },
 ];
+
+pub fn data(index: usize) -> &'static [u8] {
+    match FILES.get(index) {
+        Some(file) => file.data,
+        None => &[],
+    }
+}
 
 pub fn lookup(name: &str) -> Option<usize> {
     FILES.iter().position(|file| file.name == name)

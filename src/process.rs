@@ -1,9 +1,12 @@
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
 use log::info;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-use x86_64::structures::paging::{Mapper, PageTableFlags, PhysFrame, Size4KiB};
+use x86_64::structures::paging::{
+    Mapper, OffsetPageTable, PageTableFlags, PhysFrame, Size4KiB, Translate,
+};
 
 use x86_64::VirtAddr;
 
@@ -254,6 +257,52 @@ pub fn reap_child(me: usize, want_pid: i64) -> Option<(u64, u32)> {
         }
     }
     None
+}
+
+pub fn prepare_exec(handle: usize) {
+    let _guard = POOL_LOCK.lock();
+    let space = AddressSpace::new_kernel_clone();
+    unsafe {
+        let process = &mut *PROCESSES[handle].0.get();
+        process.space = space;
+        process.heap_top = HEAP_BASE;
+        process.vma_count = 0;
+    }
+    activate(handle);
+}
+
+pub fn write_exec_stack(handle: usize, args: &[Vec<u8>]) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mut mapper = process.space.mapper().expect("exec mapper");
+    let mut sp = crate::user::USER_STACK_TOP;
+    let mut pointers = Vec::with_capacity(args.len());
+    for arg in args {
+        sp -= arg.len() as u64 + 1;
+        write_user_bytes(&mut mapper, sp, arg);
+        write_user_bytes(&mut mapper, sp + arg.len() as u64, &[0]);
+        pointers.push(sp);
+    }
+    sp &= !0xf;
+    let slots = args.len() as u64 + 3;
+    let rsp = (sp - slots * 8) & !0xf;
+    write_user_bytes(&mut mapper, rsp, &(args.len() as u64).to_le_bytes());
+    for (index, pointer) in pointers.iter().enumerate() {
+        write_user_bytes(
+            &mut mapper,
+            rsp + 8 + index as u64 * 8,
+            &pointer.to_le_bytes(),
+        );
+    }
+    write_user_bytes(&mut mapper, rsp + 8 + args.len() as u64 * 8, &[0; 16]);
+    Some(rsp)
+}
+
+fn write_user_bytes(mapper: &mut OffsetPageTable<'static>, virt: u64, bytes: &[u8]) {
+    let Some(physical) = mapper.translate_addr(VirtAddr::new(virt)) else {
+        return;
+    };
+    let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u8;
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
 }
 
 pub fn is_exited(handle: usize) -> bool {

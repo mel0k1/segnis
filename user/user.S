@@ -370,8 +370,48 @@ parent_path:
     lea wait_ok(%rip), %rsi
     mov $8, %rdx
     syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je exec_child
+exec_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_exec
+    mov status(%rip), %rcx
+    cmp $0x900, %rcx
+    jne fail_exec
+    mov $1, %rax
+    mov $1, %rdi
+    lea wait_exec_ok(%rip), %rsi
+    mov $14, %rdx
+    syscall
     mov $60, %rax
     xor %rdi, %rdi
+    syscall
+
+exec_child:
+    lea execpath(%rip), %rdi
+    lea execargv(%rip), %rsi
+    xor %rdx, %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $13, %rdi
+    syscall
+
+fail_exec:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_exec(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $16, %rdi
     syscall
 
 child_path:
@@ -603,6 +643,18 @@ extnew:
     .asciz "/ext4/NEW.TXT"
 extpayload:
     .ascii "written to ext4\n"
+execpath:
+    .asciz "/initfs/HELLO.BIN"
+execarg1:
+    .asciz "from-parent"
+execargv:
+    .quad execpath
+    .quad execarg1
+    .quad 0
+wait_exec_ok:
+    .ascii "wait exec ok\n"
+bad_exec:
+    .ascii "bad exec\n"
 bad_mmap:
     .ascii "bad mmap\n"
 bad_ext:

@@ -10,7 +10,7 @@ use crate::process;
 
 pub const USER_STACK_TOP: u64 = 0x0000_7000_0000_0000;
 
-pub fn load(image: &'static [u8], process_handle: usize) -> Option<(u64, u64)> {
+pub fn load(image: &[u8], process_handle: usize) -> Option<(u64, u64)> {
     let space = process::space_of(process_handle);
     let mut mapper = space.mapper().expect("process mapper");
     let elf = Elf::parse(image).ok()?;

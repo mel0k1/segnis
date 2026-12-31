@@ -6,7 +6,10 @@ LIMINE_VERSION := v11.4.1
 user.elf: user/user.S
 	gcc -static -nostdlib -Wl,--build-id=none -Ttext=0x400000 user/user.S -o user.elf
 
-build: user.elf
+app.elf: user/app.S
+	gcc -static -nostdlib -Wl,--build-id=none -Ttext=0x400000 user/app.S -o app.elf
+
+build: user.elf app.elf
 	cargo build --release
 
 limine:
@@ -26,4 +29,4 @@ run: iso
 
 clean:
 	cargo clean
-	rm -rf iso_root segnis.iso limine user.elf
+	rm -rf iso_root segnis.iso limine user.elf app.elf
