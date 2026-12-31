@@ -38,6 +38,16 @@ pub fn bringup() {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ap_entry(mp: &MpInfo) -> ! {
     let cpu = mp.extra_argument() as usize;
+    unsafe {
+        x86_64::registers::control::Cr0::update(|flags| {
+            flags.remove(x86_64::registers::control::Cr0Flags::EMULATE_COPROCESSOR);
+            flags.insert(x86_64::registers::control::Cr0Flags::MONITOR_COPROCESSOR);
+        });
+        x86_64::registers::control::Cr4::update(|flags| {
+            flags.insert(x86_64::registers::control::Cr4Flags::OSFXSR);
+            flags.insert(x86_64::registers::control::Cr4Flags::OSXMMEXCPT_ENABLE);
+        });
+    }
     let mut mapper = paging::init(paging::hhdm_offset());
     gdt::load_local(cpu);
     percpu::init_local(cpu);

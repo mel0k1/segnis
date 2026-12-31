@@ -707,6 +707,14 @@ pub fn dup2_fd(handle: usize, fd: u64, new_fd: u64) -> Option<u64> {
     Some(new_fd)
 }
 
+pub fn fd_open(handle: usize, fd: u64) -> bool {
+    let fd = fd as usize;
+    if fd >= MAX_FDS {
+        return false;
+    }
+    unsafe { (*PROCESSES[handle].0.get()).fds[fd].is_some() }
+}
+
 pub fn fd_source(handle: usize, fd: u64) -> Option<vfs::FileSource> {
     let process = unsafe { &*PROCESSES[handle].0.get() };
     process

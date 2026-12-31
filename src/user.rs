@@ -20,6 +20,11 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
     let space = process::space_of(process_handle);
     let mut mapper = space.mapper().expect("process mapper");
     let elf = Elf::parse(image).ok()?;
+    let base = if elf.header.e_type == goblin::elf::header::ET_DYN {
+        0x400000
+    } else {
+        0
+    };
     info!(
         "elf: entry {:#x}, {} load segments",
         elf.entry,
@@ -41,8 +46,8 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
             flags.remove(PageTableFlags::NO_EXECUTE);
         }
         let copy_flags = flags | PageTableFlags::WRITABLE;
-        let vstart = ph.p_vaddr & !0xfff;
-        let vend = (ph.p_vaddr + ph.p_memsz + 0xfff) & !0xfff;
+        let vstart = (base + ph.p_vaddr) & !0xfff;
+        let vend = (base + ph.p_vaddr + ph.p_memsz + 0xfff) & !0xfff;
         let mut page = vstart;
         while page < vend {
             let frame = frame::alloc()?;
@@ -53,7 +58,7 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
                     .expect("user map")
                     .flush();
             }
-            fill_page(image, ph, page, frame);
+            fill_page(image, ph, page, frame, base);
             page += 0x1000;
         }
         if !flags.contains(PageTableFlags::WRITABLE) {
@@ -88,12 +93,12 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
             continue;
         }
         if ph.p_offset <= elf.header.e_phoff && elf.header.e_phoff < ph.p_offset + ph.p_filesz {
-            phdr = ph.p_vaddr + (elf.header.e_phoff - ph.p_offset);
+            phdr = base + ph.p_vaddr + (elf.header.e_phoff - ph.p_offset);
             break;
         }
     }
     Some(ExecInfo {
-        entry: elf.entry,
+        entry: base + elf.entry,
         phdr,
         phnum: elf.header.e_phnum as u64,
     })
@@ -104,12 +109,13 @@ fn fill_page(
     ph: &goblin::elf::program_header::ProgramHeader,
     page: u64,
     frame: x86_64::structures::paging::PhysFrame<Size4KiB>,
+    base: u64,
 ) {
     unsafe {
         let virt = paging::phys_to_virt(frame.start_address()).as_u64() as *mut u8;
         core::ptr::write_bytes(virt, 0, 0x1000);
-        let virt_lo = ph.p_vaddr;
-        let virt_hi = ph.p_vaddr + ph.p_filesz;
+        let virt_lo = base + ph.p_vaddr;
+        let virt_hi = base + ph.p_vaddr + ph.p_filesz;
         let lo = page.max(virt_lo);
         let hi = (page + 0x1000).min(virt_hi);
         if lo < hi {

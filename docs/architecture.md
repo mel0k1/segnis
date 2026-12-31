@@ -50,8 +50,16 @@
 
 ## Пользовательский режим (`src/user.rs`)
 
-- ELF-загрузчик (goblin): PT_LOAD сегменты по фиксированным адресам,
-  права R/W/X по флагам сегмента, NX включён
+- ELF-загрузчик (goblin): PT_LOAD сегменты, права R/W/X по флагам
+  сегмента, NX включён; ET_EXEC грузится по фиксированным адресам,
+  ET_DYN (static-pie) — с базой 0x400000
+- стек при exec строится в формате Linux: argc, argv, NULL, envp, NULL,
+  auxv (AT_PAGESZ, AT_RANDOM, AT_PHDR/PHENT/PHNUM, AT_ENTRY, AT_UID/EUID/
+  GID/EGID, AT_HWCAP, AT_CLKTCK, AT_SECURE, AT_EXECFN, AT_NULL)
+- TLS: arch_prctl(ARCH_SET_FS) сохраняет FS base per-process и
+  восстанавливает при каждом переключении задач
+- проверено: статический Rust-бинарник под x86_64-unknown-linux-musl
+  (static-pie) запускается без правок (user/musl_hello.rs)
 - ring 3: вход через `iretq`, syscall — через `syscall/sysret`
 - Linux ABI: errno отрицательным кодом в RAX, структура стека при execve
   как у Linux (argc/argv/envp/auxv)

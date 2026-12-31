@@ -566,7 +566,46 @@ eg_parent:
     lea exitgroup_ok(%rip), %rsi
     mov $14, %rdx
     syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je musl_child
+musl_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_musl
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_musl
+    mov $1, %rax
+    mov $1, %rdi
+    lea musl_ok(%rip), %rsi
+    mov $9, %rdx
+    syscall
     jmp groups_start
+musl_child:
+    lea muslpath(%rip), %rdi
+    lea muslargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $26, %rdi
+    syscall
+
+fail_musl:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_musl(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $27, %rdi
+    syscall
 
 eg_child:
     mov $231, %rax
@@ -1184,3 +1223,17 @@ exitgroup_ok:
     .ascii "exitgroup ok\n"
 bad_eg:
     .ascii "bad eg\n"
+muslpath:
+    .asciz "/ext4/MUSL.BIN"
+muslarg1:
+    .asciz "pie"
+muslargv:
+    .quad muslpath
+    .quad muslarg1
+    .quad 0
+muslenv:
+    .quad 0
+musl_ok:
+    .ascii "musl ok\n"
+bad_musl:
+    .ascii "bad musl\n"

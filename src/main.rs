@@ -56,6 +56,16 @@ static USER_ELF: &[u8] = include_bytes!("../user.elf");
 extern "C" fn _start() -> ! {
     serial::init();
     logger::init();
+    unsafe {
+        x86_64::registers::control::Cr0::update(|flags| {
+            flags.remove(x86_64::registers::control::Cr0Flags::EMULATE_COPROCESSOR);
+            flags.insert(x86_64::registers::control::Cr0Flags::MONITOR_COPROCESSOR);
+        });
+        x86_64::registers::control::Cr4::update(|flags| {
+            flags.insert(x86_64::registers::control::Cr4Flags::OSFXSR);
+            flags.insert(x86_64::registers::control::Cr4Flags::OSXMMEXCPT_ENABLE);
+        });
+    }
     info!("segnis 0.1.0");
 
     let supported = BASE_REVISION.is_supported()

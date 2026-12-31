@@ -137,12 +137,15 @@ extern "C" fn sys_dispatch(
         14 => sys_rt_sigprocmask(a1, a2, a3),
         15 => sys_rt_sigreturn(frame),
         62 => sys_kill(a1 as i64, a2),
-        96 => sys_set_tid_address(),
+        218 => sys_set_tid_address(),
         109 => sys_setpgid(a1 as i64, a2 as i64),
         113 => sys_setsid(),
         132 => sys_getpgid(a1 as i64),
         147 => sys_getsid(a1 as i64),
         158 => sys_arch_prctl(a1, a2),
+        7 => sys_poll(a1, a2),
+        131 => sys_tgkill(a1 as i64, a2 as i64, a3),
+        200 => sys_tkill(a1 as i64, a2),
         202 => sys_futex(a1, a2, a3),
         231 => sys_exit(a1),
         318 => sys_getrandom(a1, a2),
@@ -151,7 +154,10 @@ extern "C" fn sys_dispatch(
         59 => sys_execve(frame, a1, a2, a3),
         60 => sys_exit(a1),
         61 => sys_wait4(a1 as i64, a2),
-        _ => ENOSYS,
+        sysno => {
+            log::info!("syscall {} ENOSYS", sysno);
+            ENOSYS
+        }
     };
     deliver_signals(frame);
     result
@@ -261,6 +267,49 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
             0
         }
         _ => -22,
+    }
+}
+
+fn sys_poll(fds_ptr: u64, count: u64) -> i64 {
+    if count == 0 {
+        return 0;
+    }
+    if !user_range(fds_ptr, count * 8) {
+        return EFAULT;
+    }
+    let me = current_process();
+    for index in 0..count as usize {
+        let slot = fds_ptr + index as u64 * 8;
+        let fd = unsafe { (slot as *const i32).read_volatile() };
+        let valid = (0..8).contains(&fd) && process::fd_open(me, fd as u64);
+        if !valid {
+            unsafe { ((slot + 4) as *mut u16).write_volatile(0x20) };
+        } else {
+            unsafe { ((slot + 4) as *mut u16).write_volatile(0) };
+        }
+    }
+    0
+}
+
+fn sys_tgkill(_tgid: i64, tid: i64, sig: u64) -> i64 {
+    if sig == 0 || sig > 64 {
+        return -22;
+    }
+    if process::post_signal(tid as u64, sig) {
+        0
+    } else {
+        -3
+    }
+}
+
+fn sys_tkill(tid: i64, sig: u64) -> i64 {
+    if sig == 0 || sig > 64 {
+        return -22;
+    }
+    if process::post_signal(tid as u64, sig) {
+        0
+    } else {
+        -3
     }
 }
 

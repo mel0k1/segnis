@@ -33,7 +33,7 @@
 | 60 | `exit(code)` | завершение задачи; статус для wait4 = code << 8 |
 | 231 | `exit_group(code)` | то же, что exit |
 | 61 | `wait4(pid, status*)` | pid=0 — та же группа, pid<-1 — группа -pid; статус в стиле Linux (exit: code<<8, сигнал: номер сигнала) |
-| 96 | `set_tid_address(ptr)` | tid (= pid) |
+| 218 | `set_tid_address(ptr)` | tid (= pid) |
 | 109 | `setpgid(pid, pgid)` | создание/перенос процесс-группы |
 | 113 | `setsid()` | новая сессия |
 | 132 | `getpgid(pid)` | группа процесса |
@@ -66,6 +66,14 @@ SIGKILL (9) игнорирует обработчики и маску. Дост�
 | 45 | `recvfrom(fd, buf, len, addr*, addrlen*)` | UDP-приём, адрес пишется в sockaddr_in |
 | 49 | `bind(fd, addr*, len)` | привязка UDP-порта |
 
+## Прочее
+
+| Номер | Имя | Поведение |
+|---|---|---|
+| 7 | `poll(fds, nfds, timeout)` | проверка валидности дескрипторов (POLLNVAL для битых), готовность не отслеживается |
+| 131 | `tgkill(tgid, tid, sig)` | сигнал процессу по tid |
+| 200 | `tkill(tid, sig)` | сигнал процессу по tid |
+
 ## Случайность и TLS
 
 | Номер | Имя | Поведение |
@@ -80,3 +88,4 @@ SIGKILL (9) игнорирует обработчики и маску. Дост�
 - нити: clone с CLONE_VM/CLONE_THREAD, set_robust_list, rseq
 - сигналы реального времени (32+), sigaltstack, SA_SIGINFO-обработчики
 - ioctl, fcntl, fstat/stat, getdents, rename/unlink
+- clone с CLONE_VM (нити), set_robust_list, rseq, таймерные механики poll
