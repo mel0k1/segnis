@@ -414,7 +414,7 @@ pub fn write(file: &mut File, offset: usize, buf: &[u8]) -> usize {
     let mut last = 0u32;
     let mut covered = 0usize;
     for _ in 0..256 {
-        if cluster < 2 || cluster >= CHAIN_END {
+        if !(2..CHAIN_END).contains(&cluster) {
             break;
         }
         covered += cluster_bytes;
