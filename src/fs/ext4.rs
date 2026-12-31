@@ -94,11 +94,10 @@ pub fn mount() -> bool {
                     inode_bitmap,
                     inode_table,
                     desc_block: first_data_block + 1,
-                    journal_block: 0,
                 });
                 let geo_probe = Geometry {
                     disk,
-                    first_data_block: first_data_block,
+                    first_data_block,
                     blocks_per_group,
                     inodes_per_group,
                     inode_size,
@@ -186,7 +185,6 @@ struct Geometry {
     inode_bitmap: u32,
     inode_table: u32,
     desc_block: u32,
-    journal_block: u32,
 }
 
 static GEO: Mutex<Option<Geometry>> = Mutex::new(None);
@@ -397,7 +395,6 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
         let name_len = block[offset + 6] as usize;
         let minimal = ((8 + name_len + 3) / 4) * 4;
         if rec_len - minimal >= need {
-            let new_rec = ((8 + name.len() + 3) / 4) * 4;
             block[offset + 4..offset + 6].copy_from_slice(&(minimal as u16).to_le_bytes());
             let tail = offset + minimal;
             block[tail..tail + 4].copy_from_slice(&ino.to_le_bytes());
