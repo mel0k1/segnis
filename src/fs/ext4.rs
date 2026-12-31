@@ -95,29 +95,6 @@ pub fn mount() -> bool {
                     inode_table,
                     desc_block: first_data_block + 1,
                 });
-                let geo_probe = Geometry {
-                    disk,
-                    first_data_block,
-                    blocks_per_group,
-                    inodes_per_group,
-                    inode_size,
-                    block_bitmap,
-                    inode_bitmap,
-                    inode_table,
-                    desc_block: first_data_block + 1,
-                    journal_block: 0,
-                };
-                for probe in 0..10 {
-                    let mut inode = [0u8; 256];
-                    inode_read(disk, &geo_probe, 2, &mut inode);
-                    log::debug!(
-                        "probe {} mode {} magic {:02x}{:02x}",
-                        probe,
-                        u16::from_le_bytes([inode[0], inode[1]]),
-                        inode[40],
-                        inode[41]
-                    );
-                }
                 info!("ext4 volume mounted from disk {}", disk);
                 return true;
             }
