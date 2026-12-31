@@ -130,8 +130,8 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - clock_gettime (228): CLOCK_REALTIME и CLOCK_MONOTONIC; gettimeofday (96)
 - TSC-калибровка против LAPIC-таймера, ns-точность monotonic
 - nanosleep (35) с реальным блокированием задачи (не spin)
-- timerfd_create/setfd/time (252/253/254), setitimer (38) + SIGALRM через сигнальный механизм этапа 5
--(timespec-конверсии туда-обратно в u64 наносекундах без переполнения)
+- timerfd_create/setfd/time (283/286/287 на x86_64; 252/253/254 - это ioprio и inotify_init), setitimer (38) + SIGALRM через сигнальный механизм этапа 5
+- timespec-конверсии туда-обратно в u64 наносекундах без переполнения)
 
 Критерий: юзер-тест читает оба clock'а и спит через nanosleep (clock ok, sleep ok); Rust std::time::Instant/Duration работает; timerfd просыпается (timerfd ok).
 
@@ -175,9 +175,9 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 ## этап 15 - TCP и unix-сокеты для пользователя
 
-- socket(AF_INET, SOCK_STREAM): connect (42), listen (50), accept4 (288), send (37)/recv (38)/sendmsg/recvmsg, getsockname/getpeername, shutdown
+- socket(AF_INET, SOCK_STREAM): connect (42), listen (50), accept4 (288), sendto (44)/recvfrom (45) с addr=NULL (на x86_64 нет syscall send/recv - libc вызывает sendto/recvfrom; 37/38 это alarm и setitimer), sendmsg/recvmsg (46/47), getsockname (51)/getpeername (52), shutdown (48)
 - smoltcp-сокеты в fd-таблице процесса с неблокирующими и блокирующими режимами поверх wait queues этапа 12
-- AF_UNIX (1): SOCK_STREAM/SOCK_DGRAM через общие кольцевые буферы в ядре, filesystem-путь в сокетах
+- AF_UNIX (1): SOCK_STREAM/SOCK_DGRAM через общие кольцевые буферы в ядре, filesystem-путь в сокетах; буфер сразу проектируется со вспомогательной очередью передаваемых файлов для SCM_RIGHTS (cmsg в sendmsg/recvmsg), чтобы не переписывать его под Wayland/D-Bus
 - фоллбэк sendfile на сокеты
 
 Критерий: юзер-тест стучится TCP на хост (hostfwd) и обменивается эхом (tcp user ok), вторая пара процессов гоняет AF_UNIX (unixsock ok); Rust TcpStream::connect в госте работает без правок.
