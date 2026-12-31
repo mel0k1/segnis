@@ -165,12 +165,22 @@ pub fn read_sector(disk: usize, lba: u64, buf: &mut [u8]) -> bool {
         let Some(blk) = slot.as_mut() else {
             return false;
         };
-        match blk.read_blocks(lba as usize, buf) {
+        let result = match blk.read_blocks(lba as usize, buf) {
             Ok(()) => true,
             Err(err) => {
-                log::error!("blk read {} failed: {:?}", lba, err);
+                log::error!("blk read disk {} lba {} failed: {:?}", disk, lba, err);
                 false
             }
+        };
+        if disk == 1 && lba >= 2660 && lba <= 2664 {
+            log::debug!(
+                "probe read disk {} lba {} ok {} first {:#x}",
+                disk,
+                lba,
+                result,
+                buf[0]
+            );
         }
+        result
     }
 }

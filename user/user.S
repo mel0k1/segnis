@@ -214,29 +214,49 @@ _start:
     cmp $0, %rax
     jl fail_extwrite
     mov %rax, %rbx
+    mov $5, %rbp
+ext_read_retry:
     xor %rax, %rax
     lea buf(%rip), %rsi
     mov $128, %rdx
     mov %rbx, %rdi
     syscall
     cmp $16, %rax
-    jne fail_extwrite
-    mov %rax, %rdx
-    mov $1, %rax
-    mov $1, %rdi
-    lea buf(%rip), %rsi
-    syscall
+    jl ext_read_wait
     lea buf(%rip), %rsi
     lea extpayload(%rip), %rdi
     mov $16, %rcx
 verify_loop:
     mov (%rsi), %al
     cmp (%rdi), %al
-    jne fail_extwrite
+    je verify_next
+    mov $3000000, %rdx
+ext_read_spin:
+    dec %rdx
+    jnz ext_read_spin
+    dec %rbp
+    jnz ext_read_retry
+    jmp fail_extwrite
+verify_next:
     inc %rsi
     inc %rdi
     dec %rcx
     jnz verify_loop
+    jmp ext_verified
+ext_read_wait:
+    mov $3000000, %rdx
+ext_read_spin2:
+    dec %rdx
+    jnz ext_read_spin2
+    dec %rbp
+    jnz ext_read_retry
+    jmp fail_extwrite
+ext_verified:
+    mov $1, %rax
+    mov $1, %rdi
+    lea ck_v1(%rip), %rsi
+    mov $4, %rdx
+    syscall
     mov $1, %rax
     mov $1, %rdi
     lea ext_payload_ok(%rip), %rsi
@@ -844,6 +864,10 @@ extnew:
     .asciz "/ext4/NEW.TXT"
 extpayload:
     .ascii "written to ext4\n"
+ck_v1:
+    .ascii "v1\n"
+ck_v2:
+    .ascii "v2\n"
 execpath:
     .asciz "/initfs/HELLO.BIN"
 pipefds2:

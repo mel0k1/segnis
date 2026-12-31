@@ -20,6 +20,7 @@ pub enum FileSource {
 }
 
 pub fn open(path: &str, create: bool) -> Option<FileSource> {
+    log::debug!("vfs open {} create {}", path, create);
     let path = path.strip_prefix('/')?;
     if let Some(rest) = path.strip_prefix("initfs/") {
         initfs::lookup(rest).map(FileSource::Initfs)
@@ -43,8 +44,8 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
         }
         None
     } else if let Some(rest) = path.strip_prefix("ext4/") {
-        if ext4::exists(rest) || create {
-            Some(FileSource::Ext4(ext4::store_path(rest)))
+        if ext4::exists(rest) || (create && ext4::ensure(rest)) {
+            Some(FileSource::Ext4(String::from(rest)))
         } else {
             None
         }
