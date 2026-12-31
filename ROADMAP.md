@@ -93,13 +93,20 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: юзер копирует initfs-файл в stdout через sendfile (sendfile ok), хост после прогона видит согласованную картину счётчиков и содержимое нового файла через debugfs, orphan-файл валидируется при каждом монтировании - проверяется CI.
 
-## этап 5 - притирка к Linux ABI
+## этап 5 - притирка к Linux ABI (готов)
 
-- mmap, futex, сигналы
-- fork, exec, clone, wait
-- запуск бинарников с musl libc
+- mmap: готово. Анонимная память с хинтом адреса и MAP_FIXED (замещение маппингов), права прот в VMA; mprotect меняет флаги страниц в диапазоне
+- execve: готово. Стек в формате Linux: argc, argv, NULL, envp, NULL, auxv (AT_PAGESZ, AT_RANDOM, AT_PHDR/PHENT/PHNUM, AT_ENTRY, AT_UID/EUID/GID/EGID, AT_HWCAP, AT_CLKTCK, AT_SECURE, AT_EXECFN, AT_NULL); envp читается из третьего аргумента
+- ELF: готово. ET_EXEC по фиксированным адресам, ET_DYN (static-pie) с базой 0x400000; AT_PHDR указывает на заголовки в образе
+- TLS: готово. arch_prctl(ARCH_SET_FS/ARCH_GET_FS), FS base хранится в процессе и восстанавливается при каждом переключении задач
+- сигналы: готово. rt_sigaction (с SA_RESTORER), rt_sigprocmask (BLOCK/UNBLOCK/SETMASK), kill/tgkill/tkill, rt_sigreturn; доставка на выходе из syscall строит rt_sigframe (siginfo + ucontext с mcontext в формате struct sigcontext) на пользовательском стеке; SIGKILL/TERM без обработчика завершают процесс, wait4 возвращает статус номером сигнала; цикл wait4 тоже проверяет pending
+- futex: готово. FUTEX_WAIT проверяет *uaddr == val и ждёт изменения (yield-цикл), FUTEX_WAKE возвращает 0 (реальных спящих нет)
+- clone: готово. Без CLONE_VM работает как fork; CLONE_VM пока ENOSYS
+- прочее: poll (валидность дескрипторов), set_tid_address (218 на x86_64), exit_group, getrandom (RDRAND), SSE включён на BSP и всех AP (CR0.MP + CR4.OSFXSR/OSXMMEXCPT)
+- musl: готово. Статический Rust-бинарник под x86_64-unknown-linux-musl (static-pie, panic=abort, strip) запускается без правок: env::args, println через malloc/mmap, exit(6); тест в user.S execve'ит /ext4/MUSL.BIN и ждёт статус 0x600 (musl ok)
+- фиксы по ходу: планировщик теперь активирует CR3 и FS base при каждом переключении задач (слоты процессов переиспользуются и сравнение по дескриптору пропускало activate), path в execve копируется в owned String до пересоздания адресного пространства
 
-Критерий: программа на Rust, собранная под x86_64-unknown-linux-musl, работает без правок.
+Критерий: программа на Rust, собранная под x86_64-unknown-linux-musl, работает без правок - проверяется CI (маркер musl ok).
 
 ## этап 6 - качество
 
