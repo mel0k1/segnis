@@ -312,15 +312,11 @@ fn parse_dhcp_reply(
                     message_type = data[0];
                 }
             }
-            3 => {
-                if length == 4 {
-                    router = Some(Ipv4Address::from([data[0], data[1], data[2], data[3]]));
-                }
+            3 if length == 4 => {
+                router = Some(Ipv4Address::from([data[0], data[1], data[2], data[3]]));
             }
-            54 => {
-                if length == 4 {
-                    server = Some(Ipv4Address::from([data[0], data[1], data[2], data[3]]));
-                }
+            54 if length == 4 => {
+                server = Some(Ipv4Address::from([data[0], data[1], data[2], data[3]]));
             }
             _ => {}
         }
