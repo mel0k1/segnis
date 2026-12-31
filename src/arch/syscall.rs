@@ -119,7 +119,14 @@ extern "C" fn sys_dispatch(
         2 => sys_open(a1, a2),
         0 => sys_read(a1, a2, a3),
         3 => sys_close(a1),
+        4 => sys_stat(a1, a2),
+        5 => sys_fstat(a1, a2),
         8 => sys_lseek(a1, a2 as i64, a3),
+        79 => sys_getcwd(a1, a2),
+        80 => sys_chdir(a1),
+        257 => sys_openat(a1, a2, a3),
+        262 => sys_newfstatat(a1, a2, a3, a4),
+        332 => sys_statx(a1, a2, a3, a4, a5),
         12 => sys_brk(a1),
         16 => sys_ioctl(a1, a2, a3),
         17 => sys_pread(a1, a2, a3, a4),
@@ -689,9 +696,13 @@ fn sys_fork(frame: *mut u64) -> i64 {
 
 fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i64 {
     const ENOEXEC: i64 = -8;
-    let path = match read_user_str(path_ptr) {
-        Ok(path) => alloc::string::String::from(path),
+    let raw_path = match read_user_str(path_ptr) {
+        Ok(path) => path,
         Err(errno) => return errno,
+    };
+    let path = match vfs_resolve(&process::cwd_of(current_process()), raw_path) {
+        Some(path) => path,
+        None => return -2,
     };
     let Some(source) = crate::fs::vfs::open(&path, false) else {
         return -2;
@@ -932,10 +943,169 @@ fn sys_open(path: u64, flags: u64) -> i64 {
         Ok(name) => name,
         Err(errno) => return errno,
     };
-    match process::open(current_process(), name, flags as u32) {
+    let me = current_process();
+    let resolved = match vfs_resolve(&process::cwd_of(me), name) {
+        Some(resolved) => resolved,
+        None => return -22,
+    };
+    match process::open(me, &resolved, flags as u32) {
         Some(fd) => fd as i64,
         None => -2,
     }
+}
+
+fn vfs_resolve(cwd: &str, path: &str) -> Option<alloc::string::String> {
+    crate::fs::vfs::resolve(cwd, path)
+}
+
+fn resolve_at(dirfd: i64, path: &str) -> Option<alloc::string::String> {
+    const AT_FDCWD: i64 = -100;
+    let me = current_process();
+    if dirfd == AT_FDCWD || path.starts_with('/') {
+        return vfs_resolve(&process::cwd_of(me), path);
+    }
+    let source = process::fd_source(me, dirfd as u64)?;
+    match source {
+        crate::fs::vfs::FileSource::Dir(dir) => {
+            let stripped = dir.strip_prefix('/').unwrap_or(&dir);
+            if path.starts_with('/') {
+                Some(alloc::string::String::from(path))
+            } else if stripped.is_empty() {
+                Some(alloc::format!("/{}", path))
+            } else {
+                Some(alloc::format!("/{}/{}", stripped, path))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn sys_openat(dirfd: u64, path_ptr: u64, flags: u64) -> i64 {
+    let path = match read_user_str(path_ptr) {
+        Ok(path) => path,
+        Err(errno) => return errno,
+    };
+    let resolved = match resolve_at(dirfd as i64, &path) {
+        Some(resolved) => resolved,
+        None => return -9,
+    };
+    match process::open(current_process(), &resolved, flags as u32) {
+        Some(fd) => fd as i64,
+        None => -2,
+    }
+}
+
+fn sys_getcwd(buf: u64, size: u64) -> i64 {
+    if !user_range(buf, size) {
+        return EFAULT;
+    }
+    let cwd = process::cwd_of(current_process());
+    let full = if cwd.is_empty() {
+        alloc::string::String::from("/")
+    } else {
+        alloc::format!("/{}", cwd)
+    };
+    let bytes = full.as_bytes();
+    if bytes.len() as u64 + 1 > size {
+        return -34;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, bytes.len());
+        ((buf + bytes.len() as u64) as *mut u8).write_volatile(0);
+    }
+    bytes.len() as i64 + 1
+}
+
+fn sys_chdir(path_ptr: u64) -> i64 {
+    let path = match read_user_str(path_ptr) {
+        Ok(path) => path,
+        Err(errno) => return errno,
+    };
+    let me = current_process();
+    let resolved = match vfs_resolve(&process::cwd_of(me), &path) {
+        Some(resolved) => resolved,
+        None => return -2,
+    };
+    if !crate::fs::vfs::is_dir(&resolved) {
+        return -20;
+    }
+    let stripped = alloc::string::String::from(resolved.strip_prefix('/').unwrap_or(&resolved));
+    process::set_cwd(me, stripped);
+    0
+}
+
+fn fill_statx(buf: u64, info: crate::fs::vfs::StatInfo) -> i64 {
+    if !user_range(buf, 256) {
+        return EFAULT;
+    }
+    unsafe {
+        (buf as *mut u32).write_volatile(0x7FF);
+        ((buf + 4) as *mut u32).write_volatile(1024);
+        ((buf + 8) as *mut u64).write_volatile(0);
+        ((buf + 16) as *mut u32).write_volatile(info.nlink);
+        ((buf + 20) as *mut u32).write_volatile(0);
+        ((buf + 24) as *mut u32).write_volatile(0);
+        ((buf + 28) as *mut u16).write_volatile(info.mode);
+        ((buf + 32) as *mut u64).write_volatile(info.ino);
+        ((buf + 40) as *mut u64).write_volatile(info.size);
+        ((buf + 48) as *mut u64).write_volatile((info.size + 511) / 512);
+        ((buf + 56) as *mut u64).write_volatile(0x7FF);
+        for base in [64u64, 80, 96, 112] {
+            ((buf + base) as *mut u64).write_volatile(0);
+            ((buf + base + 8) as *mut u32).write_volatile(0);
+        }
+    }
+    0
+}
+
+fn stat_path(dirfd: u64, path_ptr: u64, flags: u64, buf: u64) -> i64 {
+    const AT_EMPTY_PATH: u64 = 0x1000;
+    let me = current_process();
+    if flags & AT_EMPTY_PATH != 0 && (path_ptr == 0 || !user_range(path_ptr, 1)) {
+        let Some(source) = process::fd_source(me, dirfd) else {
+            return EBADF;
+        };
+        return match crate::fs::vfs::stat_source(&source) {
+            Some(info) => fill_statx(buf, info),
+            None => -9,
+        };
+    }
+    let path = match read_user_str(path_ptr) {
+        Ok(path) => path,
+        Err(errno) => return errno,
+    };
+    let resolved = match resolve_at(dirfd as i64, &path) {
+        Some(resolved) => resolved,
+        None => return -9,
+    };
+    match crate::fs::vfs::stat(&resolved) {
+        Some(info) => fill_statx(buf, info),
+        None => -2,
+    }
+}
+
+fn sys_statx(dirfd: u64, path_ptr: u64, flags: u64, _mask: u64, buf: u64) -> i64 {
+    stat_path(dirfd, path_ptr, flags, buf)
+}
+
+fn sys_fstat(fd: u64, buf: u64) -> i64 {
+    let me = current_process();
+    let Some(source) = process::fd_source(me, fd) else {
+        return EBADF;
+    };
+    match crate::fs::vfs::stat_source(&source) {
+        Some(info) => fill_statx(buf, info),
+        None => -9,
+    }
+}
+
+fn sys_stat(path_ptr: u64, buf: u64) -> i64 {
+    const AT_FDCWD: u64 = (-100i64) as u64;
+    stat_path(AT_FDCWD, path_ptr, 0, buf)
+}
+
+fn sys_newfstatat(dirfd: u64, path_ptr: u64, buf: u64, flags: u64) -> i64 {
+    stat_path(dirfd, path_ptr, flags, buf)
 }
 
 fn sys_lseek(fd: u64, offset: i64, whence: u64) -> i64 {

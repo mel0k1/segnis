@@ -17,10 +17,158 @@ pub enum FileSource {
     Ext4(String),
     PipeRead(usize),
     PipeWrite(usize),
+    Dir(String),
+}
+
+#[derive(Clone, Copy)]
+pub struct StatInfo {
+    pub ino: u64,
+    pub mode: u16,
+    pub nlink: u32,
+    pub size: u64,
+}
+
+pub fn resolve(cwd: &str, path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    if path.starts_with('/') {
+        return Some(String::from(path));
+    }
+    if cwd.is_empty() {
+        Some(alloc::format!("/{}", path))
+    } else {
+        Some(alloc::format!("/{}/{}", cwd, path))
+    }
+}
+
+pub fn is_dir(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(sub) = rest.strip_prefix("ext4/") {
+        return !sub.is_empty() && ext4::is_dir(sub);
+    }
+    matches!(rest, "initfs" | "fat" | "ext4" | "dev")
+}
+
+pub fn stat(path: &str) -> Option<StatInfo> {
+    let rest = path.strip_prefix('/')?;
+    if rest.is_empty() {
+        return Some(StatInfo {
+            ino: 1,
+            mode: 0x41ED,
+            nlink: 1,
+            size: 0,
+        });
+    }
+    if rest == "dev/tty" {
+        return Some(StatInfo {
+            ino: 2,
+            mode: 0x21B6,
+            nlink: 1,
+            size: 0,
+        });
+    }
+    if let Some(sub) = rest.strip_prefix("ext4/") {
+        if sub.is_empty() {
+            return Some(StatInfo {
+                ino: 3,
+                mode: 0x41ED,
+                nlink: 3,
+                size: 0,
+            });
+        }
+        return ext4::stat(sub);
+    }
+    if let Some(sub) = rest.strip_prefix("fat/") {
+        if sub.is_empty() {
+            return Some(StatInfo {
+                ino: 4,
+                mode: 0x41ED,
+                nlink: 1,
+                size: 0,
+            });
+        }
+        let file = fat::lookup(sub)?;
+        return Some(StatInfo {
+            ino: file.cluster as u64,
+            mode: 0x81A4,
+            nlink: 1,
+            size: file.size as u64,
+        });
+    }
+    if let Some(sub) = rest.strip_prefix("initfs/") {
+        let index = initfs::lookup(sub)?;
+        return Some(StatInfo {
+            ino: index as u64 + 10,
+            mode: 0x81A4,
+            nlink: 1,
+            size: initfs::data(index).len() as u64,
+        });
+    }
+    if matches!(rest, "initfs" | "fat" | "ext4" | "dev") {
+        return Some(StatInfo {
+            ino: match rest {
+                "initfs" => 5,
+                "fat" => 4,
+                "ext4" => 3,
+                _ => 6,
+            },
+            mode: 0x41ED,
+            nlink: 1,
+            size: 0,
+        });
+    }
+    None
+}
+
+pub fn stat_source(source: &FileSource) -> Option<StatInfo> {
+    match source {
+        FileSource::Initfs(index) => Some(StatInfo {
+            ino: *index as u64 + 10,
+            mode: 0x81A4,
+            nlink: 1,
+            size: initfs::data(*index).len() as u64,
+        }),
+        FileSource::Fat { cluster, size, .. } => Some(StatInfo {
+            ino: *cluster as u64,
+            mode: 0x81A4,
+            nlink: 1,
+            size: *size as u64,
+        }),
+        FileSource::Ext4(path) => ext4::stat(path),
+        FileSource::Dir(path) => stat(path),
+        FileSource::Tty => Some(StatInfo {
+            ino: 2,
+            mode: 0x21B6,
+            nlink: 1,
+            size: 0,
+        }),
+        _ => None,
+    }
 }
 
 pub fn open(path: &str, create: bool) -> Option<FileSource> {
     let path = path.strip_prefix('/')?;
+    if path.is_empty() {
+        return Some(FileSource::Dir(String::from("/")));
+    }
+    if path == "dev" {
+        return Some(FileSource::Dir(String::from("/dev")));
+    }
+    if path == "initfs" {
+        return Some(FileSource::Dir(String::from("/initfs")));
+    }
+    if path == "fat" {
+        return Some(FileSource::Dir(String::from("/fat")));
+    }
+    if path == "ext4" {
+        return Some(FileSource::Dir(String::from("/ext4")));
+    }
     if let Some(rest) = path.strip_prefix("initfs/") {
         initfs::lookup(rest).map(FileSource::Initfs)
     } else if let Some(rest) = path.strip_prefix("fat/") {
@@ -43,6 +191,9 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
         }
         None
     } else if let Some(rest) = path.strip_prefix("ext4/") {
+        if ext4::is_dir(rest) {
+            return Some(FileSource::Dir(String::from(path)));
+        }
         if ext4::exists(rest) || (create && ext4::ensure(rest)) {
             Some(FileSource::Ext4(String::from(rest)))
         } else {
@@ -74,6 +225,7 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> i64 {
         }
         FileSource::Tty => crate::tty::read(buf) as i64,
         FileSource::Udp(_) => 0,
+        FileSource::Dir(_) => 0,
         FileSource::Ext4(path) => ext4::read(path, offset as u64, buf) as i64,
         FileSource::PipeRead(id) => pipe::read(*id, buf),
         FileSource::PipeWrite(_) => 0,

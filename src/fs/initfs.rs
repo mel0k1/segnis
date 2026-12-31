@@ -29,6 +29,11 @@ pub fn lookup(name: &str) -> Option<usize> {
     FILES.iter().position(|file| file.name == name)
 }
 
+pub fn list() -> &'static [&'static str] {
+    static NAMES: [&str; 3] = ["hello.txt", "message.txt", "HELLO.BIN"];
+    &NAMES
+}
+
 pub fn read(index: usize, offset: usize, buf: &mut [u8]) -> usize {
     let Some(file) = FILES.get(index) else {
         return 0;

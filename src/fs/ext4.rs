@@ -465,6 +465,29 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
     false
 }
 
+pub fn is_dir(path: &str) -> bool {
+    stat(path).map_or(false, |info| info.mode & 0xF000 == 0x4000)
+}
+
+pub fn stat(path: &str) -> Option<crate::fs::vfs::StatInfo> {
+    let guard = GEO.lock();
+    let geo = guard.as_ref()?;
+    let ino = dir_lookup(geo.disk, geo, path)?;
+    let mut inode = [0u8; 256];
+    if !inode_read(geo.disk, geo, ino, &mut inode) {
+        return None;
+    }
+    let mode = u16::from_le_bytes([inode[0], inode[1]]);
+    let nlink = u16::from_le_bytes([inode[26], inode[27]]) as u32;
+    let size = u32::from_le_bytes([inode[4], inode[5], inode[6], inode[7]]) as u64;
+    Some(crate::fs::vfs::StatInfo {
+        ino: ino as u64,
+        mode,
+        nlink,
+        size,
+    })
+}
+
 pub fn size(path: &str) -> Option<u64> {
     let guard = GEO.lock();
     let geo = guard.as_ref()?;

@@ -84,6 +84,7 @@ pub struct Process {
     sig_pending: u64,
     sig_blocked: u64,
     signal_death: u8,
+    cwd: alloc::string::String,
 }
 
 pub const fn empty_vmas() -> [Vma; 8] {
@@ -131,6 +132,7 @@ impl Process {
             sig_pending: 0,
             sig_blocked: 0,
             signal_death: 0,
+            cwd: alloc::string::String::new(),
         }
     }
 }
@@ -171,6 +173,7 @@ pub fn alloc_process() -> Option<usize> {
                 sig_pending: 0,
                 sig_blocked: 0,
                 signal_death: 0,
+                cwd: alloc::string::String::new(),
             };
         }
         info!("process {} allocated (handle {})", *next_pid, handle);
@@ -186,7 +189,19 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
         let child =
             (1..MAX_PROCESSES).find(|&index| unsafe { !(*PROCESSES[index].0.get()).alive })?;
         let space = AddressSpace::new_kernel_clone();
-        let (fds, heap_top, vmas, vma_count, parent_pid, pgid, sid, fs_base, handlers, blocked) = unsafe {
+        let (
+            fds,
+            heap_top,
+            vmas,
+            vma_count,
+            parent_pid,
+            pgid,
+            sid,
+            fs_base,
+            handlers,
+            blocked,
+            cwd,
+        ) = unsafe {
             let parent = &*PROCESSES[parent_handle].0.get();
             (
                 parent.fds.clone(),
@@ -199,6 +214,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 parent.fs_base,
                 parent.sig_handlers,
                 parent.sig_blocked,
+                parent.cwd.clone(),
             )
         };
         unsafe {
@@ -220,6 +236,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 sig_pending: 0,
                 sig_blocked: blocked,
                 signal_death: 0,
+                cwd,
             };
         }
         let src = unsafe { (*PROCESSES[parent_handle].0.get()).space.pml4_frame() };
@@ -418,6 +435,16 @@ pub fn set_fs_base(handle: usize, base: u64) {
 
 pub fn fs_base_of(handle: usize) -> u64 {
     unsafe { (*PROCESSES[handle].0.get()).fs_base }
+}
+
+pub fn cwd_of(handle: usize) -> alloc::string::String {
+    unsafe { (*PROCESSES[handle].0.get()).cwd.clone() }
+}
+
+pub fn set_cwd(handle: usize, path: alloc::string::String) {
+    unsafe {
+        (*PROCESSES[handle].0.get()).cwd = path;
+    }
 }
 
 pub fn reset_fs_base(handle: usize) {

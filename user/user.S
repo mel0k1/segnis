@@ -539,6 +539,64 @@ pread_verify:
     mov $10, %rdx
     syscall
 
+    mov $-100, %rdi
+    lea statpath(%rip), %rsi
+    xor %rdx, %rdx
+    mov $0x7ff, %r10
+    lea statbuf(%rip), %r8
+    mov $332, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_stat
+    mov statbuf+40(%rip), %rcx
+    cmp $16, %rcx
+    jne fail_stat
+    mov $1, %rax
+    mov $1, %rdi
+    lea stat_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+
+    lea chdirpath(%rip), %rdi
+    mov $80, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_cwd
+    lea cwdbuf(%rip), %rdi
+    mov $128, %rsi
+    mov $79, %rax
+    syscall
+    cmp $6, %rax
+    jl fail_cwd
+    lea cwdbuf(%rip), %rsi
+    lea cwdcheck(%rip), %rdi
+    mov $6, %rcx
+cwd_verify:
+    mov (%rsi), %al
+    cmp (%rdi), %al
+    jne fail_cwd
+    inc %rsi
+    inc %rdi
+    dec %rcx
+    jnz cwd_verify
+    lea statname(%rip), %rdi
+    xor %rsi, %rsi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_cwd
+    mov %rax, %rbx
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_cwd
+    mov $1, %rax
+    mov $1, %rdi
+    lea cwd_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+
     mov $0x1002, %rdi
     lea tlsbuf(%rip), %rsi
     mov $158, %rax
@@ -1056,6 +1114,26 @@ fail_disk:
     mov $6, %rdi
     syscall
 
+fail_stat:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_stat(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $29, %rdi
+    syscall
+
+fail_cwd:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_cwd(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $30, %rdi
+    syscall
+
 fail_lseek:
     mov $1, %rax
     mov $1, %rdi
@@ -1285,6 +1363,26 @@ fat_write_ok:
     .ascii "fat write ok\n"
 bad_fatwrite:
     .ascii "bad fatwrite\n"
+statpath:
+    .asciz "/ext4/TEST.TXT"
+statbuf:
+    .skip 256
+chdirpath:
+    .asciz "/ext4"
+cwdbuf:
+    .skip 128
+cwdcheck:
+    .asciz "/ext4"
+statname:
+    .asciz "TEST.TXT"
+stat_ok:
+    .ascii "stat ok\n"
+cwd_ok:
+    .ascii "cwd ok\n"
+bad_stat:
+    .ascii "bad stat\n"
+bad_cwd:
+    .ascii "bad cwd\n"
 lseekcheck:
     .ascii "from"
 preadcheck:
