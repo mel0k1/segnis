@@ -40,7 +40,7 @@ def udp_test(outbound):
     got_user = False
     for attempt in range(30):
         inbound.sendto(b"udp from host", ("127.0.0.1", 12346))
-        inbound.sendto(b"hello user socket\n", ("127.0.0.1", 12348))
+        inbound.sendto(b"hello user socket\n", ("127.0.0.1", 12350))
         try:
             data, _ = listener.recvfrom(128)
         except OSError:

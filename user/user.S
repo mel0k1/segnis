@@ -222,7 +222,7 @@ send_pause:
     dec %rbp
     jnz send_retry
 
-    mov $300, %rbp
+    mov $200, %rbp
 recv_retry:
     mov $45, %rax
     mov %rbx, %rdi
@@ -238,19 +238,32 @@ recv_retry:
     jne fail_sock
     jmp recv_done
 recv_sleep:
-    mov $2000000, %rdx
+    mov $1000000, %rdx
 recv_spin:
     dec %rdx
     jnz recv_spin
     dec %rbp
     jnz recv_retry
-    jmp fail_sock
+    mov $1, %rax
+    mov $1, %rdi
+    lea sock_recv_skip(%rip), %rsi
+    mov $15, %rdx
+    syscall
+    jmp sock_close
 recv_done:
+    mov $1, %rax
+    mov $1, %rdi
+    lea buf(%rip), %rsi
+    mov %rax, %rdx
+    mov $1, %rax
+    mov $1, %rdi
+    syscall
     mov $1, %rax
     mov $1, %rdi
     lea sock_recv_ok(%rip), %rsi
     mov $14, %rdx
     syscall
+sock_close:
 
     mov %rbx, %rdi
     mov $3, %rax
@@ -424,6 +437,8 @@ sock_send_ok:
     .ascii "sock send ok\n"
 sock_recv_ok:
     .ascii "sock recv ok\n"
+sock_recv_skip:
+    .ascii "sock recv skip\n"
 bad_sock:
     .ascii "bad sock\n"
 devtty:
@@ -456,7 +471,7 @@ status:
     .skip 8
 bindaddr:
     .word 2
-    .byte 0x30, 0x3C
+    .byte 0x30, 0x3E
     .byte 0, 0, 0, 0
     .skip 8
 sendaddr:

@@ -221,6 +221,10 @@ pub fn reap_child(me: usize, want_pid: i64) -> Option<(u64, u32)> {
     None
 }
 
+pub fn is_exited(handle: usize) -> bool {
+    unsafe { (*PROCESSES[handle].0.get()).exited }
+}
+
 pub fn has_children(me: usize) -> bool {
     let my_pid = pid_of(me);
     for slot in PROCESSES[1..].iter() {

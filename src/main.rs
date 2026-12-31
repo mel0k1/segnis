@@ -201,7 +201,9 @@ extern "C" fn _start() -> ! {
     info!("boot ok");
     if net::present() {
         let deadline = arch::time::ticks() + 12000;
-        while !net::exchanged() && arch::time::ticks() < deadline {
+        while arch::time::ticks() < deadline
+            && !(net::exchanged() && process::is_exited(process_handle))
+        {
             arch::time::sleep_ticks(10);
         }
         if !net::exchanged() {
