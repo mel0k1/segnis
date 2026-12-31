@@ -104,4 +104,3 @@ fn expiry_of(id: usize) -> Option<u64> {
     let timers = TIMERS.lock();
     Some(timers.get(id)?.expiry_ns)
 }
-
