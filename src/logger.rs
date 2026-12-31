@@ -62,5 +62,5 @@ impl log::Log for Logger {
 
 pub fn init() {
     log::set_logger(&LOGGER).expect("logger already set");
-    log::set_max_level(LevelFilter::Debug);
+    log::set_max_level(LevelFilter::Info);
 }

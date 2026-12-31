@@ -474,7 +474,6 @@ fn serve_tcp(state: &mut NetState) {
     let sockets = &mut state.sockets;
     let handle = state.tcp_handle;
     let tcp = sockets.get_mut::<TcpSocket>(handle);
-    let before = tcp.state();
     match tcp.state() {
         State::Closed | State::CloseWait => {
             if tcp.state() == State::CloseWait {
@@ -483,9 +482,6 @@ fn serve_tcp(state: &mut NetState) {
             let _ = tcp.listen(TCP_PORT);
         }
         State::Established => {
-            if before != State::Established {
-                log::debug!("tcp established");
-            }
             while tcp.can_recv() {
                 let mut echo_buf = [0u8; 1024];
                 let received = tcp.recv_slice(&mut echo_buf).unwrap_or(0);
