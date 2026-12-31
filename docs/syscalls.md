@@ -103,6 +103,25 @@ SIGKILL (9) игнорирует обработчики и маску. Дост�
 | 131 | `tgkill(tgid, tid, sig)` | сигнал процессу по tid |
 | 200 | `tkill(tid, sig)` | сигнал процессу по tid |
 
+## Время
+
+| Номер | Имя | Поведение |
+|---|---|---|
+| 35 | `nanosleep(req, rem)` | пауза через TSC-monotonic, rem обнуляется |
+| 36 | `getitimer(which, cur*)` | состояние itimerspec |
+| 38 | `setitimer(which, new*, old*)` | ITIMER_REAL -> SIGALRM (проверка на syscall-выходе), VIRTUAL/PROF хранятся |
+| 96 | `gettimeofday(tv, tz)` | realtime от CMOS RTC + monotonic |
+| 201 | `time(t*)` | эпоха в секундах |
+| 228 | `clock_gettime(clk, ts*)` | CLOCK_REALTIME (0), CLOCK_MONOTONIC (1), BOOTTIME (7) и coarse |
+| 230 | `clock_nanosleep(clk, flags, req, rem)` | относительный и TIMER_ABSTIME |
+| 283 | `timerfd_create(clk, flags)` | таймер в fd-таблице (FileSource::Timer) |
+| 286 | `timerfd_settime(fd, flags, new*, old*)` | завод/сброс, одноразовый и периодический |
+| 287 | `timerfd_gettime(fd, cur*)` | остаток и интервал |
+
+Время: CMOS RTC (BCD, порт 0x70/0x71) задаёт epoch при загрузке; monotonic -
+TSC, калиброванный против LAPIC-таймера в calibrate(); realtime = epoch +
+monotonic. nanosleep и timerfd-чтение - TSC-спин до цели.
+
 ## Случайность и TLS
 
 | Номер | Имя | Поведение |

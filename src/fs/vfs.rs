@@ -1,7 +1,7 @@
 use alloc::string::String;
 use smoltcp::iface::SocketHandle;
 
-use crate::fs::{ext4, fat, initfs, pipe};
+use crate::fs::{ext4, fat, initfs, pipe, timerfd};
 
 #[derive(Clone)]
 pub enum FileSource {
@@ -18,6 +18,7 @@ pub enum FileSource {
     PipeRead(usize),
     PipeWrite(usize),
     Dir(String),
+    Timer(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -293,6 +294,7 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> i64 {
         FileSource::Tty => crate::tty::read(buf) as i64,
         FileSource::Udp(_) => 0,
         FileSource::Dir(_) => 0,
+        FileSource::Timer(id) => timerfd::read(*id, buf),
         FileSource::Ext4(path) => ext4::read(path, offset as u64, buf) as i64,
         FileSource::PipeRead(id) => pipe::read(*id, buf),
         FileSource::PipeWrite(_) => 0,

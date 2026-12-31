@@ -597,6 +597,134 @@ cwd_verify:
     mov $8, %rdx
     syscall
 
+    xor %rdi, %rdi
+    lea tspbuf(%rip), %rsi
+    mov $228, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_clock
+    mov tspbuf(%rip), %rcx
+    cmp $1700000000, %rcx
+    jl fail_clock
+    mov $1, %rdi
+    lea tspbuf(%rip), %rsi
+    mov $228, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_clock
+    mov tspbuf+8(%rip), %r12
+    mov tspbuf(%rip), %r13
+    mov $1, %rdi
+    lea tspbuf(%rip), %rsi
+    mov $228, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_clock
+    mov tspbuf(%rip), %rax
+    cmp %r13, %rax
+    jl fail_clock
+    jg clock_pass
+    mov tspbuf+8(%rip), %rax
+    cmp %r12, %rax
+    jl fail_clock
+clock_pass:
+    mov $1, %rax
+    mov $1, %rdi
+    lea clock_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+
+    lea tspbuf(%rip), %rsi
+    mov $1, %rdi
+    mov $228, %rax
+    syscall
+    mov tspbuf+8(%rip), %r12
+    mov tspbuf(%rip), %r13
+    lea sleepreq(%rip), %rdi
+    xor %rsi, %rsi
+    mov $35, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_sleep
+    lea tspbuf(%rip), %rsi
+    mov $1, %rdi
+    mov $228, %rax
+    syscall
+    mov tspbuf(%rip), %rax
+    sub %r13, %rax
+    imul $1000000000, %rax, %rax
+    mov tspbuf+8(%rip), %rcx
+    sub %r12, %rcx
+    add %rcx, %rax
+    cmp $150000000, %rax
+    jl fail_sleep
+    mov $1, %rax
+    mov $1, %rdi
+    lea sleep_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+
+    mov $1, %rdi
+    xor %rsi, %rsi
+    mov $283, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_timerfd
+    mov %rax, %rbx
+    mov %rbx, %rdi
+    xor %rsi, %rsi
+    lea tspec(%rip), %rdx
+    xor %r10, %r10
+    mov $286, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_timerfd
+    lea tdbuf(%rip), %rsi
+    mov $8, %rdx
+    mov %rbx, %rdi
+    xor %rax, %rax
+    syscall
+    cmp $8, %rax
+    jl fail_timerfd
+    mov tdbuf(%rip), %rcx
+    cmp $1, %rcx
+    jl fail_timerfd
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea timerfd_ok(%rip), %rsi
+    mov $13, %rdx
+    syscall
+
+    lea sigalarmact(%rip), %rsi
+    xor %rdx, %rdx
+    mov $14, %rdi
+    mov $8, %r10
+    mov $13, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_alarm
+    xor %rdi, %rdi
+    lea alarmspec(%rip), %rsi
+    xor %rdx, %rdx
+    mov $38, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_alarm
+    mov $2000000, %r14
+alarm_wait:
+    mov $39, %rax
+    syscall
+    dec %r14
+    jnz alarm_wait
+    xor %rdi, %rdi
+    lea zerospec(%rip), %rsi
+    xor %rdx, %rdx
+    mov $38, %rax
+    syscall
+
     lea extdir(%rip), %rdi
     xor %rsi, %rsi
     mov $2, %rax
@@ -839,7 +967,31 @@ fs_parent:
     lea fs_ok(%rip), %rsi
     mov $7, %rdx
     syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je time_child
+time_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_time
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_time
     jmp groups_start
+time_child:
+    lea timepath(%rip), %rdi
+    lea timeargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $39, %rdi
+    syscall
 fs_child:
     lea fspath(%rip), %rdi
     lea fsargv(%rip), %rsi
@@ -858,6 +1010,16 @@ fail_fs:
     syscall
     mov $60, %rax
     mov $34, %rdi
+    syscall
+
+fail_time:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_time(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $39, %rdi
     syscall
 musl_child:
     lea muslpath(%rip), %rdi
@@ -1250,6 +1412,46 @@ fail_stat:
     mov $29, %rdi
     syscall
 
+fail_clock:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_clock(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $35, %rdi
+    syscall
+
+fail_sleep:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_sleep(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $36, %rdi
+    syscall
+
+fail_timerfd:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_timerfd(%rip), %rsi
+    mov $13, %rdx
+    syscall
+    mov $60, %rax
+    mov $37, %rdi
+    syscall
+
+fail_alarm:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_alarm(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $38, %rdi
+    syscall
+
 fail_dops:
     mov $1, %rax
     mov $1, %rdi
@@ -1357,6 +1559,20 @@ sig_handler:
     mov $10, %rdx
     syscall
     ret
+
+sigalarm_handler:
+    mov $1, %rax
+    mov $1, %rdi
+    lea alarm_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    ret
+
+sigalarmact:
+    .quad sigalarm_handler
+    .quad 0x04000000
+    .quad sig_restorer
+    .quad 0
 
 sig_restorer:
     mov $15, %eax
@@ -1515,6 +1731,44 @@ dentsbuf:
     .skip 512
 dentscheck:
     .ascii "TEST.TXT"
+tspbuf:
+    .skip 16
+sleepreq:
+    .quad 0
+    .quad 150000000
+tspec:
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 100000000
+alarmspec:
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 100000000
+zerospec:
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
+tdbuf:
+    .skip 16
+clock_ok:
+    .ascii "clock ok\n"
+sleep_ok:
+    .ascii "sleep ok\n"
+timerfd_ok:
+    .ascii "timerfd ok\n"
+alarm_ok:
+    .ascii "alarm ok\n"
+bad_clock:
+    .ascii "bad clock\n"
+bad_sleep:
+    .ascii "bad sleep\n"
+bad_timerfd:
+    .ascii "bad timerfd\n"
+bad_alarm:
+    .ascii "bad alarm\n"
 asmdir:
     .asciz "/ext4/ASM.DIR"
 asmfile:
@@ -1609,6 +1863,13 @@ musl_ok:
     .ascii "musl ok\n"
 bad_musl:
     .ascii "bad musl\n"
+timepath:
+    .asciz "/ext4/TIME.BIN"
+timeargv:
+    .quad timepath
+    .quad 0
+bad_time:
+    .ascii "bad time\n"
 fspath:
     .asciz "/ext4/FS.BIN"
 fsarg1:

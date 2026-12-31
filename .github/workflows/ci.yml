@@ -48,6 +48,8 @@ jobs:
           debugfs -w -R "write MUSL.BIN MUSL.BIN" ext4.img
           rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_fs.rs -o FS.BIN
           debugfs -w -R "write FS.BIN FS.BIN" ext4.img
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_time.rs -o TIME.BIN
+          debugfs -w -R "write TIME.BIN TIME.BIN" ext4.img
       - run: make iso
       - name: smoke test
         run: |
@@ -95,6 +97,11 @@ jobs:
           grep -q "getdents ok" serial.log || { echo "getdents marker missing"; exit 1; }
           grep -q "dops ok" serial.log || { echo "dops marker missing"; exit 1; }
           grep -q "fs ok" serial.log || { echo "fs marker missing"; exit 1; }
+          grep -q "clock ok" serial.log || { echo "clock marker missing"; exit 1; }
+          grep -q "sleep ok" serial.log || { echo "sleep marker missing"; exit 1; }
+          grep -q "timerfd ok" serial.log || { echo "timerfd marker missing"; exit 1; }
+          grep -q "alarm ok" serial.log || { echo "alarm marker missing"; exit 1; }
+          grep -q "time ok" serial.log || { echo "time marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }

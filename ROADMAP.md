@@ -127,7 +127,7 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: юзер-тест обходит каталог /ext4 (getdents ok), создаёт и удаляет файлы и каталог (dops ok), seek-ит файл (lseek ok); Rust-программа с std::fs (user/musl_fs.rs) читает список файлов, копирует, переименовывает и удаляет без правок (fs ok) - проверяется CI; образ на хосте содержит MOVED.TXT с данными после rename.
 
-## этап 11 - время и таймеры
+## этап 11 - время и таймеры (готов)
 
 - CMOS RTC: реальное время при загрузке, wall clock в superblock-независимой структуре ядра
 - clock_gettime (228): CLOCK_REALTIME и CLOCK_MONOTONIC; gettimeofday (96)
@@ -136,7 +136,10 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - timerfd_create/setfd/time (283/286/287 на x86_64; 252/253/254 - это ioprio и inotify_init), setitimer (38) + SIGALRM через сигнальный механизм этапа 5
 - timespec-конверсии туда-обратно в u64 наносекундах без переполнения)
 
-Критерий: юзер-тест читает оба clock'а и спит через nanosleep (clock ok, sleep ok); Rust std::time::Instant/Duration работает; timerfd просыпается (timerfd ok).
+- выполнено: CMOS RTC (BCD, 12/24h, century 0x32) задаёт epoch при загрузке; TSC калибруется против LAPIC-таймера в calibrate(), monotonic в наносекундах без переполнения (u128); clock_gettime/gettimeofday/time; nanosleep и clock_nanosleep (включая TIMER_ABSTIME); timerfd_create/settime/gettime (FileSource::Timer, read спит до экспирации и возвращает счётчик); setitimer/getitimer с SIGALRM через сигнальный механизм этапа 5 (poll_itimers на syscall-выходе)
+- фиксы по ходу: arg-регистры в юзер-тестах (setitimer rdi=which, timerfd_settime rdi=fd, r10=old)
+
+Критерий: юзер-тест читает оба clock'а (clock ok), спит через nanosleep с замером по monotonic (sleep ok), timerfd просыпается (timerfd ok), SIGALRM доходит через setitimer (alarm ok); Rust std::time (user/musl_time.rs) - Instant/Duration/SystemTime работают (time ok) - проверяется CI.
 
 ## этап 12 - блокирующий I/O и wait queues
 

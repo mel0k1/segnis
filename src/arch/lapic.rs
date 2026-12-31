@@ -122,20 +122,25 @@ pub fn calibrate() {
     write_reg(OFF_LVT_TIMER, TIMER_VECTOR as u32 | LVT_MASK);
     write_reg(OFF_INITIAL_COUNT, 0xffff_ffff);
     let start = ticks();
+    let tsc_start = crate::arch::time::rdtsc();
     interrupts::enable();
     while ticks() - start < CALIBRATION_TICKS {
         spin_loop();
     }
     interrupts::disable();
+    let tsc_end = crate::arch::time::rdtsc();
     let elapsed = 0xffff_ffffu64 - read_reg(OFF_CURRENT_COUNT) as u64;
     write_reg(OFF_INITIAL_COUNT, 0);
     let reload = elapsed / CALIBRATION_TICKS;
     TIMER_RELOAD.store(reload, Ordering::Relaxed);
+    let tsc_hz = (tsc_end - tsc_start) * TICK_HZ / CALIBRATION_TICKS;
+    crate::arch::time::set_tsc_hz(tsc_hz);
     info!(
-        "lapic timer calibrated, {} ticks per {} ms, ~{} kHz",
+        "lapic timer calibrated, {} ticks per {} ms, ~{} kHz, tsc {} Hz",
         reload,
         1000 / TICK_HZ,
-        reload * TICK_HZ / 1000
+        reload * TICK_HZ / 1000,
+        tsc_hz
     );
 }
 

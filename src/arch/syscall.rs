@@ -122,6 +122,16 @@ extern "C" fn sys_dispatch(
         4 => sys_stat(a1, a2),
         5 => sys_fstat(a1, a2),
         8 => sys_lseek(a1, a2 as i64, a3),
+        35 => sys_nanosleep(a1, a2),
+        36 => sys_getitimer(a1, a2),
+        38 => sys_setitimer(a1, a2, a3),
+        283 => sys_timerfd_create(a1, a2),
+        286 => sys_timerfd_settime(a1, a2, a3, a4),
+        287 => sys_timerfd_gettime(a1, a2),
+        96 => sys_gettimeofday(a1, a2),
+        201 => sys_time(a1),
+        228 => sys_clock_gettime(a1, a2),
+        230 => sys_clock_nanosleep(a1, a2, a3, a4),
         79 => sys_getcwd(a1, a2),
         80 => sys_chdir(a1),
         257 => sys_openat(a1, a2, a3),
@@ -191,6 +201,7 @@ extern "C" fn sys_dispatch(
 fn deliver_signals(frame: *mut u64) -> i64 {
     loop {
         let me = current_process();
+        process::poll_itimers(me);
         match process::take_signal(me) {
             Some(process::SigDispatch::Ignore) => continue,
             Some(process::SigDispatch::Death) => {
@@ -518,6 +529,220 @@ fn sys_copy_file_range(
         let _ = process::fd_seek(me, fd_out, target);
     }
     transferred
+}
+
+fn write_timespec(buf: u64, sec: u64, nsec: u64) -> bool {
+    if !user_range(buf, 16) {
+        return false;
+    }
+    unsafe {
+        (buf as *mut u64).write_volatile(sec);
+        ((buf + 8) as *mut u64).write_volatile(nsec);
+    }
+    true
+}
+
+fn read_timespec(buf: u64) -> Option<(u64, u64)> {
+    if !user_range(buf, 16) {
+        return None;
+    }
+    unsafe {
+        let sec = (buf as *const u64).read_volatile();
+        let nsec = ((buf + 8) as *const u64).read_volatile();
+        Some((sec, nsec))
+    }
+}
+
+fn sys_clock_gettime(clk: u64, buf: u64) -> i64 {
+    const EINVAL: i64 = -22;
+    let (sec, nsec) = match clk {
+        0 | 2 | 5 => {
+            let ns = crate::arch::time::realtime_ns();
+            (
+                (ns / 1_000_000_000u128) as u64,
+                (ns % 1_000_000_000u128) as u64,
+            )
+        }
+        1 | 3 | 4 | 6 | 7 => {
+            let ns = crate::arch::time::mono_ns();
+            (ns / 1_000_000_000, ns % 1_000_000_000)
+        }
+        _ => return EINVAL,
+    };
+    if write_timespec(buf, sec, nsec) {
+        0
+    } else {
+        EFAULT
+    }
+}
+
+fn sys_gettimeofday(buf: u64, _tz: u64) -> i64 {
+    let ns = crate::arch::time::realtime_ns();
+    let sec = (ns / 1_000_000_000u128) as u64;
+    let usec = (ns % 1_000_000_000u128) as u64 / 1000;
+    if !user_range(buf, 16) {
+        return EFAULT;
+    }
+    unsafe {
+        (buf as *mut u64).write_volatile(sec);
+        ((buf + 8) as *mut u64).write_volatile(usec);
+    }
+    0
+}
+
+fn sys_time(ptr: u64) -> i64 {
+    let sec = crate::arch::time::epoch_seconds() as u64;
+    if ptr != 0 && !user_range(ptr, 8) {
+        return EFAULT;
+    }
+    if ptr != 0 {
+        unsafe { (ptr as *mut u64).write_volatile(sec) };
+    }
+    sec as i64
+}
+
+fn sys_nanosleep(req: u64, rem: u64) -> i64 {
+    let Some((sec, nsec)) = read_timespec(req) else {
+        return EFAULT;
+    };
+    let duration = sec
+        .saturating_mul(1_000_000_000)
+        .saturating_add(nsec.min(999_999_999));
+    crate::arch::time::nanosleep_ns(duration);
+    if rem != 0 && !write_timespec(rem, 0, 0) {
+        return EFAULT;
+    }
+    0
+}
+
+fn sys_clock_nanosleep(clk: u64, flags: u64, req: u64, rem: u64) -> i64 {
+    const EINVAL: i64 = -22;
+    const TIMER_ABSTIME: u64 = 1;
+    if clk != 1 && clk != 0 {
+        return EINVAL;
+    }
+    let Some((sec, nsec)) = read_timespec(req) else {
+        return EFAULT;
+    };
+    if flags & TIMER_ABSTIME != 0 {
+        let target = sec.saturating_mul(1_000_000_000).saturating_add(nsec);
+        if clk == 1 {
+            crate::arch::time::wait_until_ns(target);
+        } else {
+            let now = crate::arch::time::realtime_ns() as u64;
+            if target > now {
+                crate::arch::time::nanosleep_ns(target - now);
+            }
+        }
+    } else {
+        let duration = sec
+            .saturating_mul(1_000_000_000)
+            .saturating_add(nsec.min(999_999_999));
+        crate::arch::time::nanosleep_ns(duration);
+    }
+    if rem != 0 && !write_timespec(rem, 0, 0) {
+        return EFAULT;
+    }
+    0
+}
+
+fn itimerspec_to_ns(buf: u64) -> Option<(u64, u64)> {
+    if !user_range(buf, 32) {
+        return None;
+    }
+    unsafe {
+        let interval = (buf as *const u64)
+            .read_volatile()
+            .saturating_mul(1_000_000_000)
+            + ((buf + 8) as *const u64).read_volatile();
+        let value = ((buf + 16) as *const u64)
+            .read_volatile()
+            .saturating_mul(1_000_000_000)
+            + ((buf + 24) as *const u64).read_volatile();
+        Some((interval, value))
+    }
+}
+
+fn ns_to_itimerspec(buf: u64, interval_ns: u64, value_ns: u64) -> bool {
+    if !user_range(buf, 32) {
+        return false;
+    }
+    unsafe {
+        (buf as *mut u64).write_volatile(interval_ns / 1_000_000_000);
+        ((buf + 8) as *mut u64).write_volatile(interval_ns % 1_000_000_000);
+        ((buf + 16) as *mut u64).write_volatile(value_ns / 1_000_000_000);
+        ((buf + 24) as *mut u64).write_volatile(value_ns % 1_000_000_000);
+    }
+    true
+}
+
+fn sys_timerfd_create(clockid: u64, _flags: u64) -> i64 {
+    if clockid != 0 && clockid != 1 {
+        return -22;
+    }
+    let id = crate::fs::timerfd::create(clockid);
+    match process::open_timer(current_process(), id) {
+        Some(fd) => fd as i64,
+        None => -24,
+    }
+}
+
+fn sys_timerfd_settime(fd: u64, _flags: u64, new_buf: u64, old_buf: u64) -> i64 {
+    let Some(id) = process::timer_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let Some((interval, value)) = itimerspec_to_ns(new_buf) else {
+        return EFAULT;
+    };
+    let Some((old_interval, old_value)) = crate::fs::timerfd::settime(id, interval, value) else {
+        return EBADF;
+    };
+    if old_buf != 0 && !ns_to_itimerspec(old_buf, old_interval, old_value) {
+        return EFAULT;
+    }
+    0
+}
+
+fn sys_timerfd_gettime(fd: u64, cur_buf: u64) -> i64 {
+    let Some(id) = process::timer_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let Some((interval, value)) = crate::fs::timerfd::gettime(id) else {
+        return EBADF;
+    };
+    if ns_to_itimerspec(cur_buf, interval, value) {
+        0
+    } else {
+        EFAULT
+    }
+}
+
+fn sys_setitimer(which: u64, new_buf: u64, old_buf: u64) -> i64 {
+    const EINVAL: i64 = -22;
+    if which > 2 {
+        return EINVAL;
+    }
+    let Some((interval, value)) = itimerspec_to_ns(new_buf) else {
+        return EFAULT;
+    };
+    let old = process::getitimer(current_process(), which);
+    process::setitimer(current_process(), which, interval, value);
+    if old_buf != 0 && !ns_to_itimerspec(old_buf, old.0, old.1) {
+        return EFAULT;
+    }
+    0
+}
+
+fn sys_getitimer(which: u64, buf: u64) -> i64 {
+    if which > 2 {
+        return -22;
+    }
+    let (interval, value) = process::getitimer(current_process(), which);
+    if ns_to_itimerspec(buf, interval, value) {
+        0
+    } else {
+        EFAULT
+    }
 }
 
 fn sys_poll(fds_ptr: u64, count: u64) -> i64 {

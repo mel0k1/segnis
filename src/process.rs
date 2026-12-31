@@ -85,6 +85,7 @@ pub struct Process {
     sig_blocked: u64,
     signal_death: u8,
     cwd: alloc::string::String,
+    itimers: [(u64, u64); 3],
 }
 
 pub const fn empty_vmas() -> [Vma; 8] {
@@ -133,6 +134,7 @@ impl Process {
             sig_blocked: 0,
             signal_death: 0,
             cwd: alloc::string::String::new(),
+            itimers: [(0, 0); 3],
         }
     }
 }
@@ -174,6 +176,7 @@ pub fn alloc_process() -> Option<usize> {
                 sig_blocked: 0,
                 signal_death: 0,
                 cwd: alloc::string::String::new(),
+                itimers: [(0, 0); 3],
             };
         }
         info!("process {} allocated (handle {})", *next_pid, handle);
@@ -237,6 +240,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 sig_blocked: blocked,
                 signal_death: 0,
                 cwd,
+                itimers: [(0, 0); 3],
             };
         }
         let src = unsafe { (*PROCESSES[parent_handle].0.get()).space.pml4_frame() };
@@ -439,6 +443,48 @@ pub fn fs_base_of(handle: usize) -> u64 {
 
 pub fn cwd_of(handle: usize) -> alloc::string::String {
     unsafe { (*PROCESSES[handle].0.get()).cwd.clone() }
+}
+
+pub fn setitimer(handle: usize, which: u64, interval_ns: u64, value_ns: u64) {
+    let expiry = if value_ns == 0 {
+        0
+    } else {
+        crate::arch::time::mono_ns().saturating_add(value_ns)
+    };
+    unsafe {
+        (*PROCESSES[handle].0.get()).itimers[which as usize] = (interval_ns, expiry);
+    }
+}
+
+pub fn getitimer(handle: usize, which: u64) -> (u64, u64) {
+    let (interval, expiry) = unsafe { (*PROCESSES[handle].0.get()).itimers[which as usize] };
+    if expiry == 0 {
+        return (interval, 0);
+    }
+    let remaining = expiry.saturating_sub(crate::arch::time::mono_ns());
+    (interval, remaining)
+}
+
+pub fn poll_itimers(handle: usize) {
+    let (interval, expiry) = unsafe { (*PROCESSES[handle].0.get()).itimers[0] };
+    if expiry == 0 || crate::arch::time::mono_ns() < expiry {
+        return;
+    }
+    let next = if interval == 0 {
+        0
+    } else {
+        expiry.saturating_add(interval)
+    };
+    unsafe {
+        (*PROCESSES[handle].0.get()).itimers[0].1 = next;
+    }
+    sig_pending_post(handle, 14);
+}
+
+fn sig_pending_post(handle: usize, sig: u64) {
+    unsafe {
+        (*PROCESSES[handle].0.get()).sig_pending |= 1u64 << (sig - 1);
+    }
 }
 
 pub fn set_cwd(handle: usize, path: alloc::string::String) {
@@ -853,6 +899,29 @@ pub fn fd_source(handle: usize, fd: u64) -> Option<vfs::FileSource> {
         .get(fd as usize)?
         .as_ref()
         .map(|file| file.source.clone())
+}
+
+pub fn open_timer(handle: usize, id: usize) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(OpenFile {
+        source: vfs::FileSource::Timer(id),
+        offset: 0,
+        fd_flags: 0,
+        file_flags: 2,
+    });
+    Some(slot as u64)
+}
+
+pub fn timer_handle(handle: usize, fd: u64) -> Option<usize> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    match process.fds.get(fd as usize)? {
+        Some(file) => match file.source {
+            vfs::FileSource::Timer(id) => Some(id),
+            _ => None,
+        },
+        None => None,
+    }
 }
 
 pub fn open_udp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {

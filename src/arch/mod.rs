@@ -1,3 +1,4 @@
+pub mod cmos;
 pub mod gdt;
 pub mod hal;
 pub mod idt;

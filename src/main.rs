@@ -107,6 +107,9 @@ extern "C" fn _start() -> ! {
     info!("idt ok");
     arch::pic::init();
     info!("pic ok");
+    let epoch = arch::cmos::epoch_seconds();
+    arch::time::set_epoch(epoch);
+    info!("rtc epoch {}", epoch);
     arch::pit::init();
     info!("pit ok");
 
