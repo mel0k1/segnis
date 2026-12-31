@@ -451,6 +451,129 @@ parent_path:
     mov $12, %rdx
     syscall
 
+    mov $0x1002, %rdi
+    lea tlsbuf(%rip), %rsi
+    mov $158, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_tls
+    movq $77, %fs:0
+    movq %fs:0, %rcx
+    cmp $77, %rcx
+    jne fail_tls
+    mov $1, %rax
+    mov $1, %rdi
+    lea tls_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+
+    lea sigact(%rip), %rsi
+    xor %rdx, %rdx
+    mov $10, %rdi
+    mov $8, %r10
+    mov $13, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_sig
+
+    mov $39, %rax
+    syscall
+    mov %rax, %rdi
+    mov $10, %rsi
+    mov $62, %rax
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea sigback_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je kill_child
+kill_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_killsig
+    mov status(%rip), %rcx
+    cmp $15, %rcx
+    jne fail_killsig
+    mov $1, %rax
+    mov $1, %rdi
+    lea killsig_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    jmp futex_start
+kill_child:
+    mov $39, %rax
+    syscall
+    mov %rax, %rdi
+    mov $15, %rsi
+    mov $62, %rax
+    syscall
+    mov $60, %rax
+    xor %rdi, %rdi
+    syscall
+
+futex_start:
+    movl $1, futval(%rip)
+    lea futval(%rip), %rdi
+    xor %rsi, %rsi
+    mov $2, %rdx
+    mov $202, %rax
+    syscall
+    cmp $-11, %rax
+    jne fail_futex
+    mov $1, %rax
+    mov $1, %rdi
+    lea futex_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+
+    lea tlsbuf(%rip), %rdi
+    mov $16, %rsi
+    xor %rdx, %rdx
+    mov $318, %rax
+    syscall
+    cmp $16, %rax
+    jne fail_rand
+    mov $1, %rax
+    mov $1, %rdi
+    lea random_ok(%rip), %rsi
+    mov $11, %rdx
+    syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je eg_child
+eg_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_eg
+    mov status(%rip), %rcx
+    cmp $0x500, %rcx
+    jne fail_eg
+    mov $1, %rax
+    mov $1, %rdi
+    lea exitgroup_ok(%rip), %rsi
+    mov $14, %rdx
+    syscall
+    jmp groups_start
+
+eg_child:
+    mov $231, %rax
+    mov $5, %rdi
+    syscall
+
+groups_start:
     mov $57, %rax
     syscall
     cmp $0, %rax
@@ -806,6 +929,78 @@ fail_disk:
     mov $6, %rdi
     syscall
 
+fail_tls:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_tls(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $20, %rdi
+    syscall
+
+fail_sig:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_sig(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $21, %rdi
+    syscall
+
+fail_killsig:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_killsig(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    mov $60, %rax
+    mov $22, %rdi
+    syscall
+
+fail_futex:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_futex(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $23, %rdi
+    syscall
+
+fail_rand:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_rand(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $24, %rdi
+    syscall
+
+fail_eg:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_eg(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $25, %rdi
+    syscall
+
+sig_handler:
+    mov $1, %rax
+    mov $1, %rdi
+    lea sig_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    ret
+
+sig_restorer:
+    mov $15, %eax
+    syscall
+
 .data
 msg:
     .ascii "hello from userspace\n"
@@ -953,3 +1148,39 @@ fat_write_ok:
     .ascii "fat write ok\n"
 bad_fatwrite:
     .ascii "bad fatwrite\n"
+tlsbuf:
+    .skip 64
+tls_ok:
+    .ascii "tls ok\n"
+bad_tls:
+    .ascii "bad tls\n"
+sigact:
+    .quad sig_handler
+    .quad 0x04000000
+    .quad sig_restorer
+    .quad 0
+sig_ok:
+    .ascii "signal ok\n"
+sigback_ok:
+    .ascii "sigback ok\n"
+bad_sig:
+    .ascii "bad sig\n"
+killsig_ok:
+    .ascii "killsig ok\n"
+bad_killsig:
+    .ascii "bad killsig\n"
+futval:
+    .long 1
+    .long 0
+futex_ok:
+    .ascii "futex ok\n"
+bad_futex:
+    .ascii "bad futex\n"
+random_ok:
+    .ascii "random ok\n"
+bad_rand:
+    .ascii "bad random\n"
+exitgroup_ok:
+    .ascii "exitgroup ok\n"
+bad_eg:
+    .ascii "bad eg\n"

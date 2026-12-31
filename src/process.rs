@@ -29,8 +29,7 @@ pub const MMAP_LIMIT: u64 = 0x6800_0000;
 pub struct Vma {
     pub start: u64,
     pub end: u64,
-    pub writable: bool,
-    pub executable: bool,
+    pub prot: u8,
 }
 
 const EBADF: i64 = -9;
@@ -39,6 +38,14 @@ const EBADF: i64 = -9;
 pub struct OpenFile {
     source: vfs::FileSource,
     offset: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct SigEntry {
+    pub handler: u64,
+    pub restorer: u64,
+    pub flags: u32,
+    pub mask: u64,
 }
 
 pub struct Process {
@@ -54,6 +61,28 @@ pub struct Process {
     alive: bool,
     exited: bool,
     exit_code: u32,
+    fs_base: u64,
+    sig_handlers: [SigEntry; 64],
+    sig_pending: u64,
+    sig_blocked: u64,
+    signal_death: u8,
+}
+
+pub const fn empty_vmas() -> [Vma; 8] {
+    [Vma {
+        start: 0,
+        end: 0,
+        prot: 0,
+    }; 8]
+}
+
+pub const fn empty_handlers() -> [SigEntry; 64] {
+    [SigEntry {
+        handler: 0,
+        restorer: 0,
+        flags: 0,
+        mask: 0,
+    }; 64]
 }
 
 pub struct ProcessCell(UnsafeCell<Process>);
@@ -74,16 +103,16 @@ impl Process {
             space: AddressSpace::empty(),
             fds: [const { None }; MAX_FDS],
             heap_top: 0,
-            vmas: [Vma {
-                start: 0,
-                end: 0,
-                writable: false,
-                executable: false,
-            }; 8],
+            vmas: empty_vmas(),
             vma_count: 0,
             alive: false,
             exited: false,
             exit_code: 0,
+            fs_base: 0,
+            sig_handlers: empty_handlers(),
+            sig_pending: 0,
+            sig_blocked: 0,
+            signal_death: 0,
         }
     }
 }
@@ -112,16 +141,16 @@ pub fn alloc_process() -> Option<usize> {
                 space,
                 fds,
                 heap_top: HEAP_BASE,
-                vmas: [Vma {
-                    start: 0,
-                    end: 0,
-                    writable: false,
-                    executable: false,
-                }; 8],
+                vmas: empty_vmas(),
                 vma_count: 0,
                 alive: true,
                 exited: false,
                 exit_code: 0,
+                fs_base: 0,
+                sig_handlers: empty_handlers(),
+                sig_pending: 0,
+                sig_blocked: 0,
+                signal_death: 0,
             };
         }
         info!("process {} allocated (handle {})", *next_pid, handle);
@@ -137,7 +166,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
         let child =
             (1..MAX_PROCESSES).find(|&index| unsafe { !(*PROCESSES[index].0.get()).alive })?;
         let space = AddressSpace::new_kernel_clone();
-        let (fds, heap_top, vmas, vma_count, parent_pid, pgid, sid) = unsafe {
+        let (fds, heap_top, vmas, vma_count, parent_pid, pgid, sid, fs_base, handlers, blocked) = unsafe {
             let parent = &*PROCESSES[parent_handle].0.get();
             (
                 parent.fds.clone(),
@@ -147,6 +176,9 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 parent.pid,
                 parent.pgid,
                 parent.sid,
+                parent.fs_base,
+                parent.sig_handlers,
+                parent.sig_blocked,
             )
         };
         unsafe {
@@ -163,6 +195,11 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 alive: true,
                 exited: false,
                 exit_code: 0,
+                fs_base,
+                sig_handlers: handlers,
+                sig_pending: 0,
+                sig_blocked: blocked,
+                signal_death: 0,
             };
         }
         let src = unsafe { (*PROCESSES[parent_handle].0.get()).space.pml4_frame() };
@@ -263,7 +300,12 @@ pub fn reap_child(me: usize, want_pid: i64) -> Option<(u64, u32)> {
             && (want_pid == -1 || want_pid == 0 || process.pid == want_pid as u64)
         {
             process.alive = false;
-            return Some((process.pid, process.exit_code));
+            let status = if process.signal_death != 0 {
+                process.signal_death as u32
+            } else {
+                process.exit_code << 8
+            };
+            return Some((process.pid, status));
         }
     }
     None
@@ -281,30 +323,157 @@ pub fn prepare_exec(handle: usize) {
     activate(handle);
 }
 
-pub fn write_exec_stack(handle: usize, args: &[Vec<u8>]) -> Option<u64> {
+pub fn write_exec_stack(
+    handle: usize,
+    args: &[Vec<u8>],
+    env: &[Vec<u8>],
+    auxv: &[(u64, u64)],
+    execfn: &[u8],
+) -> Option<u64> {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let mut mapper = process.space.mapper().expect("exec mapper");
     let mut sp = crate::user::USER_STACK_TOP;
-    let mut pointers = Vec::with_capacity(args.len());
+    let mut arg_ptrs = Vec::with_capacity(args.len());
     for arg in args {
         sp -= arg.len() as u64 + 1;
         write_user_bytes(&mut mapper, sp, arg);
         write_user_bytes(&mut mapper, sp + arg.len() as u64, &[0]);
-        pointers.push(sp);
+        arg_ptrs.push(sp);
     }
+    let mut env_ptrs = Vec::with_capacity(env.len());
+    for item in env {
+        sp -= item.len() as u64 + 1;
+        write_user_bytes(&mut mapper, sp, item);
+        write_user_bytes(&mut mapper, sp + item.len() as u64, &[0]);
+        env_ptrs.push(sp);
+    }
+    sp -= execfn.len() as u64 + 1;
+    write_user_bytes(&mut mapper, sp, execfn);
+    write_user_bytes(&mut mapper, sp + execfn.len() as u64, &[0]);
+    let execfn_ptr = sp;
+    sp -= 16;
+    let random = crate::arch::time::ticks() ^ 0x9E37_79B9_7F4A_7C15;
+    write_user_bytes(&mut mapper, sp, &random.to_le_bytes());
+    write_user_bytes(&mut mapper, sp + 8, &(!random).to_le_bytes());
+    let random_ptr = sp;
+    let mut entries = alloc::vec::Vec::with_capacity(auxv.len() + 3);
+    entries.extend_from_slice(auxv);
+    entries.push((25, random_ptr));
+    entries.push((31, execfn_ptr));
+    entries.push((0, 0));
+    let slots = 1usize + arg_ptrs.len() + 1 + env_ptrs.len() + 1 + entries.len() * 2;
     sp &= !0xf;
-    let slots = args.len() as u64 + 3;
-    let rsp = (sp - slots * 8) & !0xf;
-    write_user_bytes(&mut mapper, rsp, &(args.len() as u64).to_le_bytes());
-    for (index, pointer) in pointers.iter().enumerate() {
-        write_user_bytes(
-            &mut mapper,
-            rsp + 8 + index as u64 * 8,
-            &pointer.to_le_bytes(),
-        );
+    let rsp = (sp - slots as u64 * 8) & !0xf;
+    let mut cursor = rsp;
+    write_user_bytes(&mut mapper, cursor, &(args.len() as u64).to_le_bytes());
+    cursor += 8;
+    for pointer in &arg_ptrs {
+        write_user_bytes(&mut mapper, cursor, &pointer.to_le_bytes());
+        cursor += 8;
     }
-    write_user_bytes(&mut mapper, rsp + 8 + args.len() as u64 * 8, &[0; 16]);
+    write_user_bytes(&mut mapper, cursor, &0u64.to_le_bytes());
+    cursor += 8;
+    for pointer in &env_ptrs {
+        write_user_bytes(&mut mapper, cursor, &pointer.to_le_bytes());
+        cursor += 8;
+    }
+    write_user_bytes(&mut mapper, cursor, &0u64.to_le_bytes());
+    cursor += 8;
+    for (key, value) in &entries {
+        write_user_bytes(&mut mapper, cursor, &key.to_le_bytes());
+        cursor += 8;
+        write_user_bytes(&mut mapper, cursor, &value.to_le_bytes());
+        cursor += 8;
+    }
+    write_user_bytes(&mut mapper, cursor, &[0; 16]);
     Some(rsp)
+}
+
+pub fn set_fs_base(handle: usize, base: u64) {
+    unsafe {
+        (*PROCESSES[handle].0.get()).fs_base = base;
+    }
+    x86_64::registers::model_specific::FsBase::write(VirtAddr::new(base));
+}
+
+pub fn fs_base_of(handle: usize) -> u64 {
+    unsafe { (*PROCESSES[handle].0.get()).fs_base }
+}
+
+pub fn reset_fs_base(handle: usize) {
+    set_fs_base(handle, 0);
+}
+
+pub fn sigaction_set(me: usize, sig: u64, entry: SigEntry) -> bool {
+    if sig == 0 || sig > 64 {
+        return false;
+    }
+    unsafe {
+        (*PROCESSES[me].0.get()).sig_handlers[(sig - 1) as usize] = entry;
+    }
+    true
+}
+
+pub fn sigaction_get(me: usize, sig: u64) -> SigEntry {
+    unsafe { (*PROCESSES[me].0.get()).sig_handlers[(sig - 1) as usize] }
+}
+
+pub fn sig_mask(me: usize, how: u64, mask: u64) -> u64 {
+    let process = unsafe { &mut *PROCESSES[me].0.get() };
+    match how {
+        0 => process.sig_blocked |= mask,
+        1 => process.sig_blocked &= !mask,
+        2 => process.sig_blocked = mask,
+        _ => {}
+    }
+    process.sig_blocked
+}
+
+pub fn post_signal(target_pid: u64, sig: u64) -> bool {
+    let _guard = POOL_LOCK.lock();
+    for slot in PROCESSES.iter().skip(1) {
+        let process = unsafe { &mut *slot.0.get() };
+        if process.alive && !process.exited && process.pid == target_pid {
+            process.sig_pending |= 1u64 << (sig - 1);
+            return true;
+        }
+    }
+    false
+}
+
+fn default_terminate(sig: u64) -> bool {
+    matches!(sig, 1..=6 | 8 | 9 | 11..=15 | 20..=24 | 29..=31)
+}
+
+pub enum SigDispatch {
+    Death,
+    Handler(u64, u64, u64),
+    Ignore,
+}
+
+pub fn take_signal(me: usize) -> Option<SigDispatch> {
+    let process = unsafe { &mut *PROCESSES[me].0.get() };
+    let deliverable = process.sig_pending & !process.sig_blocked;
+    if deliverable == 0 {
+        return None;
+    }
+    let sig = deliverable.trailing_zeros() as u64 + 1;
+    process.sig_pending &= !(1u64 << (sig - 1));
+    let entry = process.sig_handlers[(sig - 1) as usize];
+    if sig == 9 || (default_terminate(sig) && entry.handler == 0) {
+        process.signal_death = sig as u8;
+        process.sig_pending = 0;
+        return Some(SigDispatch::Death);
+    }
+    if entry.handler <= 1 {
+        return Some(SigDispatch::Ignore);
+    }
+    Some(SigDispatch::Handler(sig, entry.handler, entry.restorer))
+}
+
+pub fn signal_exit_requested(me: usize) -> bool {
+    let process = unsafe { &*PROCESSES[me].0.get() };
+    process.signal_death != 0
 }
 
 fn write_user_bytes(mapper: &mut OffsetPageTable<'static>, virt: u64, bytes: &[u8]) {
@@ -313,6 +482,63 @@ fn write_user_bytes(mapper: &mut OffsetPageTable<'static>, virt: u64, bytes: &[u
     };
     let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u8;
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
+}
+
+pub fn write_user_mem(handle: usize, virt: u64, bytes: &[u8]) -> bool {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mapper = process.space.mapper().expect("user mem mapper");
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let Some(physical) = mapper.translate_addr(VirtAddr::new(virt + offset as u64)) else {
+            return false;
+        };
+        let page_left = 0x1000 - ((virt + offset as u64) & 0xfff) as usize;
+        let count = bytes.len() - offset;
+        let count = count.min(page_left);
+        let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u8;
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), target, count);
+        }
+        offset += count;
+    }
+    true
+}
+
+pub fn read_user_mem(handle: usize, virt: u64, length: usize) -> Option<Vec<u8>> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mapper = process.space.mapper().expect("user mem mapper");
+    let mut result = Vec::with_capacity(length);
+    let mut offset = 0usize;
+    while offset < length {
+        let physical = mapper.translate_addr(VirtAddr::new(virt + offset as u64))?;
+        let page_left = 0x1000 - ((virt + offset as u64) & 0xfff) as usize;
+        let count = (length - offset).min(page_left);
+        let source = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *const u8;
+        unsafe {
+            for index in 0..count {
+                result.push(*source.add(index));
+            }
+        }
+        offset += count;
+    }
+    Some(result)
+}
+
+pub fn pgid_of(handle: usize) -> u64 {
+    unsafe { (*PROCESSES[handle].0.get()).pgid }
+}
+
+pub fn group_members(my_pid: u64, pgid: u64) -> Vec<u64> {
+    let mut members = Vec::new();
+    let _guard = POOL_LOCK.lock();
+    for slot in PROCESSES.iter().skip(1) {
+        let process = unsafe { &*slot.0.get() };
+        if process.alive && !process.exited && process.pgid == pgid && process.pid != my_pid {
+            members.push(process.pid);
+        }
+    }
+    members.push(my_pid);
+    members
 }
 
 pub fn setpgid(me: usize, pid: i64, pgid: i64) -> i64 {
@@ -573,8 +799,7 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
         process.vmas[0] = Vma {
             start: HEAP_BASE,
             end: HEAP_BASE,
-            writable: true,
-            executable: false,
+            prot: 3,
         };
         process.vma_count = 1;
     }
@@ -612,13 +837,21 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     process.heap_top
 }
 
-pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
+pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool) -> i64 {
     if length == 0 {
         return -22;
     }
     let pages = (length + 0xfff) & !0xfff;
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
-    let mut candidate = MMAP_BASE;
+    let mut candidate = if addr != 0 {
+        let hint = (addr + 0xfff) & !0xfff;
+        if hint < MMAP_BASE || hint + pages > MMAP_LIMIT {
+            return -22;
+        }
+        hint
+    } else {
+        MMAP_BASE
+    };
     loop {
         if candidate + pages > MMAP_LIMIT {
             return -12;
@@ -626,6 +859,9 @@ pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
         let mut overlap = false;
         for vma in process.vmas[..process.vma_count].iter() {
             if candidate < vma.end && vma.start < candidate + pages {
+                if fixed {
+                    return -12;
+                }
                 candidate = (vma.end + 0xfff) & !0xfff;
                 overlap = true;
                 break;
@@ -635,14 +871,16 @@ pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
             break;
         }
     }
+    if fixed {
+        munmap(handle, candidate, pages);
+    }
     if process.vma_count == process.vmas.len() {
         return -12;
     }
     let vma = Vma {
         start: candidate,
         end: candidate + pages,
-        writable: prot & 2 != 0,
-        executable: prot & 4 != 0,
+        prot: (prot & 7) as u8,
     };
     map_vma(&mut process.space, &vma);
     process.vmas[process.vma_count] = vma;
@@ -651,14 +889,7 @@ pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
 }
 
 fn map_vma(space: &mut AddressSpace, vma: &Vma) {
-    let mut flags =
-        PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
-    if vma.writable {
-        flags |= PageTableFlags::WRITABLE;
-    }
-    if vma.executable {
-        flags &= !PageTableFlags::NO_EXECUTE;
-    }
+    let flags = vma_flags(vma.prot);
     let mut cursor = vma.start;
     while cursor < vma.end {
         let Some(frame) = frame::alloc() else {
@@ -669,6 +900,56 @@ fn map_vma(space: &mut AddressSpace, vma: &Vma) {
         unsafe { core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000) };
         cursor += 0x1000;
     }
+}
+
+fn vma_flags(prot: u8) -> PageTableFlags {
+    let mut flags =
+        PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
+    if prot & 2 != 0 {
+        flags |= PageTableFlags::WRITABLE;
+    }
+    if prot & 4 != 0 {
+        flags &= !PageTableFlags::NO_EXECUTE;
+    }
+    flags
+}
+
+pub fn mprotect(handle: usize, addr: u64, length: u64, prot: u64) -> i64 {
+    if length == 0 || addr % 0x1000 != 0 {
+        return -22;
+    }
+    let pages = (length + 0xfff) & !0xfff;
+    let end = addr + pages;
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mut covered = false;
+    let mut mapper = process.space.mapper().expect("mprotect mapper");
+    for vma in process.vmas[..process.vma_count].iter() {
+        if addr >= vma.start && end <= vma.end {
+            covered = true;
+            break;
+        }
+    }
+    if !covered {
+        return -12;
+    }
+    let mut cursor = addr;
+    while cursor < end {
+        let page =
+            x86_64::structures::paging::Page::<Size4KiB>::containing_address(VirtAddr::new(cursor));
+        unsafe {
+            if let Ok(flush) = mapper.update_flags(page, vma_flags((prot & 7) as u8)) {
+                flush.flush();
+            }
+        }
+        cursor += 0x1000;
+    }
+    for index in 0..process.vma_count {
+        if process.vmas[index].start <= addr && end <= process.vmas[index].end {
+            process.vmas[index].prot = (prot & 7) as u8;
+            break;
+        }
+    }
+    0
 }
 
 pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {

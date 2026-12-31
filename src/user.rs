@@ -10,7 +10,13 @@ use crate::process;
 
 pub const USER_STACK_TOP: u64 = 0x0000_7000_0000_0000;
 
-pub fn load(image: &[u8], process_handle: usize) -> Option<(u64, u64)> {
+pub struct ExecInfo {
+    pub entry: u64,
+    pub phdr: u64,
+    pub phnum: u64,
+}
+
+pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
     let space = process::space_of(process_handle);
     let mut mapper = space.mapper().expect("process mapper");
     let elf = Elf::parse(image).ok()?;
@@ -76,7 +82,21 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<(u64, u64)> {
         let stack_virt = paging::phys_to_virt(frame.start_address());
         core::ptr::write_bytes(stack_virt.as_u64() as *mut u8, 0, 0x1000);
     }
-    Some((elf.entry, USER_STACK_TOP))
+    let mut phdr = 0u64;
+    for ph in elf.program_headers.iter() {
+        if ph.p_type != PT_LOAD {
+            continue;
+        }
+        if ph.p_offset <= elf.header.e_phoff && elf.header.e_phoff < ph.p_offset + ph.p_filesz {
+            phdr = ph.p_vaddr + (elf.header.e_phoff - ph.p_offset);
+            break;
+        }
+    }
+    Some(ExecInfo {
+        entry: elf.entry,
+        phdr,
+        phnum: elf.header.e_phnum as u64,
+    })
 }
 
 fn fill_page(

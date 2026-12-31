@@ -181,12 +181,12 @@ extern "C" fn _start() -> ! {
         error!("no process slot");
         arch::qemu_exit(0);
     };
-    let Some((entry, stack_top)) = user::load(USER_ELF, process_handle) else {
+    let Some(info) = user::load(USER_ELF, process_handle) else {
         error!("user elf load failed");
         arch::qemu_exit(0);
     };
-    info!("user image {:#x} stack {:#x}", entry, stack_top);
-    task::spawn_user(entry, stack_top, process_handle);
+    info!("user image {:#x}", info.entry);
+    task::spawn_user(info.entry, crate::user::USER_STACK_TOP, process_handle);
 
     arch::lapic::start_timer();
     arch::pic::mask_timer();

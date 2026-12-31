@@ -114,7 +114,7 @@ extern "C" fn sys_dispatch(
     a5: u64,
     a6: u64,
 ) -> i64 {
-    match sysno {
+    let result = match sysno {
         1 => sys_write(a1, a2, a3),
         2 => sys_open(a1, a2),
         0 => sys_read(a1, a2, a3),
@@ -122,6 +122,7 @@ extern "C" fn sys_dispatch(
         12 => sys_brk(a1),
         39 => sys_getpid(),
         9 => sys_mmap(a1, a2, a3, a4),
+        10 => sys_mprotect(a1, a2, a3),
         11 => sys_munmap(a1, a2),
         41 => sys_socket(a1, a2),
         44 => sys_sendto(a1, a2, a3, a5, a6),
@@ -132,26 +133,318 @@ extern "C" fn sys_dispatch(
         32 => sys_dup(a1),
         33 => sys_dup2(a1, a2),
         40 => sys_sendfile(a1, a2, a3, a4),
+        13 => sys_rt_sigaction(a1, a2, a3),
+        14 => sys_rt_sigprocmask(a1, a2, a3),
+        15 => sys_rt_sigreturn(frame),
+        62 => sys_kill(a1 as i64, a2),
+        96 => sys_set_tid_address(),
         109 => sys_setpgid(a1 as i64, a2 as i64),
         113 => sys_setsid(),
         132 => sys_getpgid(a1 as i64),
         147 => sys_getsid(a1 as i64),
+        158 => sys_arch_prctl(a1, a2),
+        202 => sys_futex(a1, a2, a3),
+        231 => sys_exit(a1),
+        318 => sys_getrandom(a1, a2),
+        56 => sys_clone(frame),
         57 => sys_fork(frame),
         59 => sys_execve(frame, a1, a2, a3),
         60 => sys_exit(a1),
         61 => sys_wait4(a1 as i64, a2),
         _ => ENOSYS,
+    };
+    deliver_signals(frame);
+    result
+}
+
+fn deliver_signals(frame: *mut u64) -> i64 {
+    loop {
+        let me = current_process();
+        match process::take_signal(me) {
+            Some(process::SigDispatch::Ignore) => continue,
+            Some(process::SigDispatch::Death) => {
+                process::exit_process(me, 0);
+                task::exit_current(0);
+            }
+            Some(process::SigDispatch::Handler(sig, handler, restorer)) => {
+                let user_rsp = unsafe { frame.add(17).read() };
+                const FRAME_SIZE: u64 = 440;
+                let base = ((user_rsp.saturating_sub(FRAME_SIZE + 128)) & !0xF) - 8;
+                let mut saved = [0u64; 18];
+                for (index, slot) in saved.iter_mut().enumerate() {
+                    *slot = unsafe { frame.add(index).read() };
+                }
+                let frame_bytes = build_sigframe(sig, restorer, &saved);
+                if !process::write_user_mem(me, base, &frame_bytes) {
+                    process::exit_process(me, 0);
+                    task::exit_current(0);
+                }
+                unsafe {
+                    frame.add(14).write(handler);
+                    frame.add(9).write(sig);
+                    frame.add(10).write(base + 8);
+                    frame.add(11).write(base + 136);
+                    frame.add(16).write(0x202);
+                    frame.add(17).write(base);
+                    frame.add(12).write(0);
+                }
+                return sig as i64;
+            }
+            None => return 0,
+        }
     }
+}
+
+fn put(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn build_sigframe(sig: u64, restorer: u64, saved: &[u64; 18]) -> alloc::vec::Vec<u8> {
+    let mut frame = alloc::vec![0u8; 440];
+    put(&mut frame, 0, restorer);
+    frame[8..12].copy_from_slice(&(sig as u32).to_le_bytes());
+    let mc = 136 + 40;
+    put(&mut frame, mc, saved[8]);
+    put(&mut frame, mc + 8, saved[7]);
+    put(&mut frame, mc + 16, saved[6]);
+    put(&mut frame, mc + 24, 0);
+    put(&mut frame, mc + 32, saved[3]);
+    put(&mut frame, mc + 40, saved[2]);
+    put(&mut frame, mc + 48, saved[1]);
+    put(&mut frame, mc + 56, saved[0]);
+    put(&mut frame, mc + 64, saved[9]);
+    put(&mut frame, mc + 72, saved[10]);
+    put(&mut frame, mc + 80, saved[4]);
+    put(&mut frame, mc + 88, saved[5]);
+    put(&mut frame, mc + 96, saved[11]);
+    put(&mut frame, mc + 104, saved[12]);
+    put(&mut frame, mc + 112, saved[13]);
+    put(&mut frame, mc + 120, saved[17]);
+    put(&mut frame, mc + 128, saved[14]);
+    frame
+}
+
+fn sys_mprotect(addr: u64, length: u64, prot: u64) -> i64 {
+    process::mprotect(current_process(), addr, length, prot)
+}
+
+fn sys_clone(frame: *mut u64) -> i64 {
+    let flags = unsafe { frame.add(9).read() };
+    if flags & 0x0000_0100 != 0 {
+        return ENOSYS;
+    }
+    let context = task::ForkFrame::from_frame(frame);
+    match process::fork(current_process(), &context) {
+        Some(pid) => pid as i64,
+        None => -12,
+    }
+}
+
+fn sys_set_tid_address() -> i64 {
+    process::pid_of(current_process()) as i64
+}
+
+fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
+    match code {
+        0x1002 => {
+            if !user_range(addr, 1) {
+                return EFAULT;
+            }
+            process::set_fs_base(current_process(), addr);
+            0
+        }
+        0x1003 => {
+            if !user_range(addr, 8) {
+                return EFAULT;
+            }
+            unsafe { (addr as *mut u64).write_volatile(process::fs_base_of(current_process())) };
+            0
+        }
+        _ => -22,
+    }
+}
+
+fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
+    if !user_range(uaddr, 4) {
+        return EFAULT;
+    }
+    match op & 0x7F {
+        0 => {
+            let current = unsafe { (uaddr as *const u32).read_volatile() };
+            if current as u64 != val {
+                return EAGAIN;
+            }
+            loop {
+                let now = unsafe { (uaddr as *const u32).read_volatile() };
+                if now as u64 != val {
+                    return 0;
+                }
+                crate::arch::time::sleep_ticks(1);
+            }
+        }
+        1 => 0,
+        _ => -22,
+    }
+}
+
+fn random_word() -> u64 {
+    match x86_64::instructions::random::RdRand::new() {
+        Some(generator) => generator.get_u64().unwrap_or_else(fallback_word),
+        None => fallback_word(),
+    }
+}
+
+fn fallback_word() -> u64 {
+    crate::arch::time::ticks() ^ 0x9E37_79B9_7F4A_7C15
+}
+
+fn sys_getrandom(buf: u64, len: u64) -> i64 {
+    if !user_range(buf, len) {
+        return EFAULT;
+    }
+    let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+    let mut filled = 0usize;
+    while filled + 8 <= bytes.len() {
+        let value = random_word();
+        bytes[filled..filled + 8].copy_from_slice(&value.to_le_bytes());
+        filled += 8;
+    }
+    while filled < bytes.len() {
+        let value = random_word();
+        bytes[filled] = value as u8;
+        filled += 1;
+    }
+    len as i64
+}
+
+fn sys_rt_sigaction(sig: u64, act: u64, oldact: u64) -> i64 {
+    if sig == 0 || sig > 64 {
+        return -22;
+    }
+    if oldact != 0 {
+        if !user_range(oldact, 32) {
+            return EFAULT;
+        }
+        let entry = process::sigaction_get(current_process(), sig);
+        unsafe {
+            (oldact as *mut u64).write_volatile(entry.handler);
+            ((oldact + 8) as *mut u64).write_volatile(entry.flags as u64);
+            ((oldact + 16) as *mut u64).write_volatile(entry.restorer);
+            ((oldact + 24) as *mut u64).write_volatile(entry.mask);
+        }
+    }
+    if act != 0 {
+        if !user_range(act, 32) {
+            return EFAULT;
+        }
+        let handler = unsafe { (act as *const u64).read_volatile() };
+        let flags = unsafe { ((act + 8) as *const u64).read_volatile() };
+        let restorer = unsafe { ((act + 16) as *const u64).read_volatile() };
+        let mask = unsafe { ((act + 24) as *const u64).read_volatile() };
+        if flags & 0x0400_0000 == 0 {
+            return -22;
+        }
+        if sig == 9 || sig == 19 {
+            return -22;
+        }
+        process::sigaction_set(
+            current_process(),
+            sig,
+            process::SigEntry {
+                handler,
+                restorer,
+                flags: flags as u32,
+                mask,
+            },
+        );
+    }
+    0
+}
+
+fn sys_rt_sigprocmask(how: u64, set: u64, oldset: u64) -> i64 {
+    let me = current_process();
+    if oldset != 0 {
+        if !user_range(oldset, 8) {
+            return EFAULT;
+        }
+        let blocked = process::sig_mask(me, 3, 0);
+        unsafe { (oldset as *mut u64).write_volatile(blocked) };
+    }
+    if set != 0 {
+        if !user_range(set, 8) {
+            return EFAULT;
+        }
+        let mask = unsafe { (set as *const u64).read_volatile() };
+        process::sig_mask(me, how, mask);
+    }
+    0
+}
+
+fn sys_kill(pid: i64, sig: u64) -> i64 {
+    if sig > 64 {
+        return -22;
+    }
+    if sig == 0 {
+        return 0;
+    }
+    let me = current_process();
+    let targets: alloc::vec::Vec<u64> = if pid > 0 {
+        alloc::vec![pid as u64]
+    } else if pid == 0 {
+        process::group_members(process::pid_of(me), process::pgid_of(me))
+    } else {
+        process::group_members(process::pid_of(me), (-pid) as u64)
+    };
+    let mut delivered = false;
+    for target in targets {
+        if process::post_signal(target, sig) {
+            delivered = true;
+        }
+    }
+    if delivered { 0 } else { -3 }
+}
+
+fn sys_rt_sigreturn(frame: *mut u64) -> i64 {
+    let user_rsp = unsafe { frame.add(17).read() };
+    let base = user_rsp.wrapping_sub(8);
+    let Some(context) = process::read_user_mem(current_process(), base, 440) else {
+        process::exit_process(current_process(), 0);
+        task::exit_current(0);
+    };
+    let mc = 136 + 40;
+    let read_reg = |offset: usize| -> u64 {
+        let mut value = [0u8; 8];
+        value.copy_from_slice(&context[mc + offset..mc + offset + 8]);
+        u64::from_le_bytes(value)
+    };
+    unsafe {
+        frame.add(0).write(read_reg(56));
+        frame.add(1).write(read_reg(48));
+        frame.add(2).write(read_reg(40));
+        frame.add(3).write(read_reg(32));
+        frame.add(4).write(read_reg(80));
+        frame.add(5).write(read_reg(88));
+        frame.add(6).write(read_reg(16));
+        frame.add(7).write(read_reg(8));
+        frame.add(8).write(read_reg(0));
+        frame.add(9).write(read_reg(64));
+        frame.add(10).write(read_reg(72));
+        frame.add(11).write(read_reg(96));
+        frame.add(12).write(read_reg(104));
+        frame.add(13).write(read_reg(112));
+        frame.add(14).write(read_reg(128));
+        frame.add(16).write(0x202);
+        frame.add(17).write(read_reg(120));
+    }
+    read_reg(104) as i64
 }
 
 const EBADF: i64 = -9;
 const EAFNOSUPPORT: i64 = -97;
 
-fn sys_mmap(addr: u64, length: u64, prot: u64, _flags: u64) -> i64 {
-    if addr != 0 {
-        return -22;
-    }
-    process::mmap(current_process(), addr, length, prot)
+fn sys_mmap(addr: u64, length: u64, prot: u64, flags: u64) -> i64 {
+    let fixed = flags & 0x10 != 0;
+    process::mmap(current_process(), addr, length, prot, fixed)
 }
 
 fn sys_munmap(addr: u64, length: u64) -> i64 {
@@ -336,13 +629,13 @@ fn sys_fork(frame: *mut u64) -> i64 {
     }
 }
 
-fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, _envp: u64) -> i64 {
+fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i64 {
     const ENOEXEC: i64 = -8;
     let path = match read_user_str(path_ptr) {
-        Ok(path) => path,
+        Ok(path) => alloc::string::String::from(path),
         Err(errno) => return errno,
     };
-    let Some(source) = crate::fs::vfs::open(path, false) else {
+    let Some(source) = crate::fs::vfs::open(&path, false) else {
         return -2;
     };
     let mut bytes = alloc::vec::Vec::new();
@@ -394,17 +687,39 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, _envp: u64) -> i64 
         Ok(args) => args,
         Err(errno) => return errno,
     };
+    let env = match read_user_args(envp_ptr) {
+        Ok(env) => env,
+        Err(errno) => return errno,
+    };
     let me = current_process();
     process::prepare_exec(me);
-    let Some((entry, _stack_top)) = crate::user::load(&bytes, me) else {
+    let Some(info) = crate::user::load(&bytes, me) else {
         return ENOEXEC;
     };
-    let Some(new_rsp) = process::write_exec_stack(me, &args) else {
+    process::reset_fs_base(me);
+    let mut auxv: alloc::vec::Vec<(u64, u64)> = alloc::vec![
+        (3, info.phdr),
+        (4, 56),
+        (5, info.phnum),
+        (6, 4096),
+        (9, info.entry),
+        (11, 0),
+        (12, 0),
+        (13, 0),
+        (14, 0),
+        (16, 0),
+        (17, 100),
+        (23, 0),
+    ];
+    if info.phdr == 0 {
+        auxv.retain(|(key, _)| *key != 3 && *key != 4 && *key != 5);
+    }
+    let Some(new_rsp) = process::write_exec_stack(me, &args, &env, &auxv, path.as_bytes()) else {
         return ENOEXEC;
     };
     unsafe {
         frame.add(12).write(0);
-        frame.add(14).write(entry);
+        frame.add(14).write(info.entry);
         frame.add(17).write(new_rsp);
     }
     0
@@ -447,9 +762,12 @@ fn read_user_args(argv_ptr: u64) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>,
 fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
     let me = current_process();
     loop {
-        if let Some((child_pid, code)) = process::reap_child(me, pid) {
+        if process::signal_exit_requested(me) {
+            process::exit_process(me, 0);
+            task::exit_current(0);
+        }
+        if let Some((child_pid, status)) = process::reap_child(me, pid) {
             if status_ptr != 0 {
-                let status = code << 8;
                 unsafe { (status_ptr as *mut u32).write_volatile(status) };
             }
             return child_pid as i64;

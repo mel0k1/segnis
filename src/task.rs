@@ -6,6 +6,7 @@ use alloc::alloc::{Layout, alloc, dealloc};
 use alloc::collections::VecDeque;
 use log::info;
 use spin::Mutex;
+use x86_64::VirtAddr;
 use x86_64::instructions::interrupts;
 
 use crate::arch::{gdt, lapic, percpu, time};
@@ -419,10 +420,11 @@ pub fn schedule() {
             }
         };
         let next_process = task_ref(next).process;
-        if cpu.process != next_process {
-            process::activate(next_process);
-            cpu.process = next_process;
-        }
+        process::activate(next_process);
+        x86_64::registers::model_specific::FsBase::write(VirtAddr::new(process::fs_base_of(
+            next_process,
+        )));
+        cpu.process = next_process;
         let next_rsp = task_ref(next).rsp;
         let next_stack = task_ref(next).stack;
         if !next_stack.is_null() {
