@@ -110,7 +110,7 @@ extern "C" fn sys_dispatch(
     a1: u64,
     a2: u64,
     a3: u64,
-    _a4: u64,
+    a4: u64,
     a5: u64,
     a6: u64,
 ) -> i64 {
@@ -121,6 +121,8 @@ extern "C" fn sys_dispatch(
         3 => sys_close(a1),
         12 => sys_brk(a1),
         39 => sys_getpid(),
+        9 => sys_mmap(a1, a2, a3, a4),
+        11 => sys_munmap(a1, a2),
         41 => sys_socket(a1, a2),
         44 => sys_sendto(a1, a2, a3, a5, a6),
         45 => sys_recvfrom(a1, a2, a3, a5, a6),
@@ -135,6 +137,17 @@ extern "C" fn sys_dispatch(
 
 const EBADF: i64 = -9;
 const EAFNOSUPPORT: i64 = -97;
+
+fn sys_mmap(addr: u64, length: u64, prot: u64, _flags: u64) -> i64 {
+    if addr != 0 {
+        return -22;
+    }
+    process::mmap(current_process(), addr, length, prot)
+}
+
+fn sys_munmap(addr: u64, length: u64) -> i64 {
+    process::munmap(current_process(), addr, length)
+}
 const EAGAIN: i64 = -11;
 
 fn user_range(buf: u64, count: u64) -> bool {

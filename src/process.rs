@@ -3,7 +3,7 @@ use core::cell::UnsafeCell;
 use log::info;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-use x86_64::structures::paging::{PageTableFlags, PhysFrame, Size4KiB};
+use x86_64::structures::paging::{Mapper, PageTableFlags, PhysFrame, Size4KiB};
 
 use x86_64::VirtAddr;
 
@@ -18,6 +18,17 @@ const MAX_PROCESSES: usize = 16;
 const MAX_FDS: usize = 8;
 pub const KERNEL_PROCESS: usize = 0;
 pub const HEAP_BASE: u64 = 0x5000_0000;
+pub const HEAP_LIMIT: u64 = 0x5800_0000;
+pub const MMAP_BASE: u64 = 0x6000_0000;
+pub const MMAP_LIMIT: u64 = 0x6800_0000;
+
+#[derive(Clone, Copy)]
+pub struct Vma {
+    pub start: u64,
+    pub end: u64,
+    pub writable: bool,
+    pub executable: bool,
+}
 
 const EBADF: i64 = -9;
 
@@ -33,6 +44,8 @@ pub struct Process {
     space: AddressSpace,
     fds: [Option<OpenFile>; MAX_FDS],
     heap_top: u64,
+    vmas: [Vma; 8],
+    vma_count: usize,
     alive: bool,
     exited: bool,
     exit_code: u32,
@@ -54,6 +67,13 @@ impl Process {
             space: AddressSpace::empty(),
             fds: [const { None }; MAX_FDS],
             heap_top: 0,
+            vmas: [Vma {
+                start: 0,
+                end: 0,
+                writable: false,
+                executable: false,
+            }; 8],
+            vma_count: 0,
             alive: false,
             exited: false,
             exit_code: 0,
@@ -83,6 +103,13 @@ pub fn alloc_process() -> Option<usize> {
                 space,
                 fds,
                 heap_top: HEAP_BASE,
+                vmas: [Vma {
+                    start: 0,
+                    end: 0,
+                    writable: false,
+                    executable: false,
+                }; 8],
+                vma_count: 0,
                 alive: true,
                 exited: false,
                 exit_code: 0,
@@ -101,9 +128,15 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
         let child =
             (1..MAX_PROCESSES).find(|&index| unsafe { !(*PROCESSES[index].0.get()).alive })?;
         let space = AddressSpace::new_kernel_clone();
-        let (fds, heap_top, parent_pid) = unsafe {
+        let (fds, heap_top, vmas, vma_count, parent_pid) = unsafe {
             let parent = &*PROCESSES[parent_handle].0.get();
-            (parent.fds.clone(), parent.heap_top, parent.pid)
+            (
+                parent.fds.clone(),
+                parent.heap_top,
+                parent.vmas,
+                parent.vma_count,
+                parent.pid,
+            )
         };
         unsafe {
             *PROCESSES[child].0.get() = Process {
@@ -112,6 +145,8 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 space,
                 fds,
                 heap_top,
+                vmas,
+                vma_count,
                 alive: true,
                 exited: false,
                 exit_code: 0,
@@ -317,24 +352,150 @@ pub fn close(handle: usize, fd: u64) -> i64 {
 pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let target = addr.as_u64() & !0xfff;
-    if target < HEAP_BASE {
+    if target < HEAP_BASE || target >= HEAP_LIMIT {
         return process.heap_top;
     }
-    while process.heap_top < target {
-        let Some(frame) = frame::alloc() else {
-            return process.heap_top;
+    if process.vma_count == 0 {
+        process.vmas[0] = Vma {
+            start: HEAP_BASE,
+            end: HEAP_BASE,
+            writable: true,
+            executable: false,
         };
-        process.space.map_user_page(
-            VirtAddr::new(process.heap_top),
-            frame,
-            PageTableFlags::PRESENT
-                | PageTableFlags::WRITABLE
-                | PageTableFlags::USER_ACCESSIBLE
-                | PageTableFlags::NO_EXECUTE,
-        );
-        process.heap_top += 0x1000;
+        process.vma_count = 1;
     }
+    let heap_end = process.vmas[0].end;
+    if target > heap_end {
+        let mut cursor = heap_end;
+        while cursor < target {
+            let Some(frame) = frame::alloc() else {
+                break;
+            };
+            process.space.map_user_page(
+                VirtAddr::new(cursor),
+                frame,
+                PageTableFlags::PRESENT
+                    | PageTableFlags::WRITABLE
+                    | PageTableFlags::USER_ACCESSIBLE
+                    | PageTableFlags::NO_EXECUTE,
+            );
+            cursor += 0x1000;
+        }
+        process.vmas[0].end = cursor;
+    } else if target < heap_end {
+        let mut cursor = heap_end;
+        while cursor > target {
+            cursor -= 0x1000;
+            let page = x86_64::structures::paging::Page::containing_address(VirtAddr::new(cursor));
+            if let Ok((freed, _flush)) = unsafe { process.space.mapper() }
+                .expect("process mapper")
+                .unmap(page)
+            {
+                frame::free(freed);
+            }
+        }
+        process.vmas[0].end = cursor;
+    }
+    process.heap_top = process.vmas[0].end;
     process.heap_top
+}
+
+pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64) -> i64 {
+    if length == 0 {
+        return -22;
+    }
+    let pages = (length + 0xfff) & !0xfff;
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mut candidate = MMAP_BASE;
+    loop {
+        if candidate + pages > MMAP_LIMIT {
+            return -12;
+        }
+        let mut overlap = false;
+        for index in 0..process.vma_count {
+            let vma = process.vmas[index];
+            if candidate < vma.end && vma.start < candidate + pages {
+                candidate = (vma.end + 0xfff) & !0xfff;
+                overlap = true;
+                break;
+            }
+        }
+        if !overlap {
+            break;
+        }
+    }
+    if process.vma_count == process.vmas.len() {
+        return -12;
+    }
+    let writable = prot & 2 != 0;
+    let executable = prot & 4 != 0;
+    let mut flags =
+        PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
+    if writable {
+        flags |= PageTableFlags::WRITABLE;
+    }
+    if executable {
+        flags &= !PageTableFlags::NO_EXECUTE;
+    }
+    let mut cursor = candidate;
+    while cursor < candidate + pages {
+        let Some(frame) = frame::alloc() else {
+            return -12;
+        };
+        process
+            .space
+            .map_user_page(VirtAddr::new(cursor), frame, flags);
+        let zero = paging::phys_to_virt(frame.start_address());
+        unsafe { core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000) };
+        cursor += 0x1000;
+    }
+    process.vmas[process.vma_count] = Vma {
+        start: candidate,
+        end: candidate + pages,
+        writable,
+        executable,
+    };
+    process.vma_count += 1;
+    candidate as i64
+}
+
+pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {
+    if length == 0 || addr % 0x1000 != 0 {
+        return -22;
+    }
+    let pages = (length + 0xfff) & !0xfff;
+    let end = addr + pages;
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let mut index = 0usize;
+    while index < process.vma_count {
+        let vma = process.vmas[index];
+        if addr >= vma.start && end <= vma.end {
+            let mut mapper = unsafe { process.space.mapper() }.expect("process mapper");
+            let mut cursor = addr;
+            while cursor < end {
+                let page =
+                    x86_64::structures::paging::Page::containing_address(VirtAddr::new(cursor));
+                if let Ok((freed, _flush)) = unsafe { mapper.unmap(page) } {
+                    frame::free(freed);
+                }
+                cursor += 0x1000;
+            }
+            if addr == vma.start && end == vma.end {
+                let remaining = process.vma_count - index - 1;
+                for shift in 0..remaining {
+                    process.vmas[index + shift] = process.vmas[index + shift + 1];
+                }
+                process.vma_count -= 1;
+            } else if addr == vma.start {
+                process.vmas[index].start = end;
+            } else if end == vma.end {
+                process.vmas[index].end = addr;
+            }
+            return 0;
+        }
+        index += 1;
+    }
+    -22
 }
 
 pub fn space_of(handle: usize) -> &'static mut AddressSpace {

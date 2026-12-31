@@ -115,6 +115,35 @@ _start:
     mov $14, %rdx
     syscall
 
+    mov $0, %rdi
+    mov $0x2000, %rsi
+    mov $3, %rdx
+    mov $0x32, %r10
+    mov $-1, %r8
+    xor %r9, %r9
+    mov $9, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_mmap
+    mov %rax, %rbx
+    movb $0x41, (%rbx)
+    movb $0x42, 0x1000(%rbx)
+    cmpb $0x41, (%rbx)
+    jne fail_mmap
+    cmpb $0x42, 0x1000(%rbx)
+    jne fail_mmap
+    mov %rbx, %rdi
+    mov $0x2000, %rsi
+    mov $11, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_mmap
+    mov $1, %rax
+    mov $1, %rdi
+    lea mmap_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+
     lea extpath(%rip), %rdi
     mov $2, %rax
     syscall
@@ -326,6 +355,16 @@ fail_fatwrite:
     mov $11, %rdi
     syscall
 
+fail_mmap:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_mmap(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $14, %rdi
+    syscall
+
 fail_ext:
     mov $1, %rax
     mov $1, %rdi
@@ -495,6 +534,10 @@ extpath:
     .asciz "/ext4/TEST.TXT"
 ext_read_ok:
     .ascii "ext4 read ok\n"
+mmap_ok:
+    .ascii "mmap ok\n"
+bad_mmap:
+    .ascii "bad mmap\n"
 bad_ext:
     .ascii "bad ext4\n"
 fatpayload:
