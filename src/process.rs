@@ -387,9 +387,7 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
         while cursor > target {
             cursor -= 0x1000;
             let page = x86_64::structures::paging::Page::containing_address(VirtAddr::new(cursor));
-            if let Ok((freed, _flush)) = unsafe { process.space.mapper() }
-                .expect("process mapper")
-                .unmap(page)
+            if let Ok((freed, _flush)) = process.space.mapper().expect("process mapper").unmap(page)
             {
                 frame::free(freed);
             }
@@ -470,7 +468,7 @@ pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {
     while index < process.vma_count {
         let vma = process.vmas[index];
         if addr >= vma.start && end <= vma.end {
-            let mut mapper = unsafe { process.space.mapper() }.expect("process mapper");
+            let mut mapper = process.space.mapper().expect("process mapper");
             let mut cursor = addr;
             while cursor < end {
                 let page =
