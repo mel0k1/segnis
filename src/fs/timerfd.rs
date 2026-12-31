@@ -4,7 +4,6 @@ use spin::Mutex;
 use crate::arch::time;
 
 pub struct TimerEntry {
-    pub clockid: u64,
     pub interval_ns: u64,
     pub expiry_ns: u64,
 }
@@ -13,8 +12,8 @@ static TIMERS: Mutex<Vec<TimerEntry>> = Mutex::new(Vec::new());
 
 pub fn create(clockid: u64) -> usize {
     let mut timers = TIMERS.lock();
+    let _ = clockid;
     timers.push(TimerEntry {
-        clockid,
         interval_ns: 0,
         expiry_ns: 0,
     });
@@ -71,7 +70,7 @@ pub fn read(id: usize, buf: &mut [u8]) -> i64 {
         if interval == 0 {
             1
         } else {
-            1 + over / interval
+            1 + over.div_ceil(interval) - 1
         }
     } else {
         0
@@ -81,7 +80,8 @@ pub fn read(id: usize, buf: &mut [u8]) -> i64 {
         expired = if interval == 0 {
             1
         } else {
-            1 + (time::mono_ns() - expiry) / interval
+            let over = time::mono_ns() - expiry;
+            1 + over.div_ceil(interval) - 1
         };
     }
     update(id, |entry| {
@@ -105,9 +105,3 @@ fn expiry_of(id: usize) -> Option<u64> {
     Some(timers.get(id)?.expiry_ns)
 }
 
-pub fn close(id: usize) {
-    update(id, |entry| {
-        entry.expiry_ns = 0;
-        entry.interval_ns = 0;
-    });
-}
