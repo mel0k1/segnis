@@ -116,7 +116,7 @@ extern "C" fn sys_dispatch(
 ) -> i64 {
     match sysno {
         1 => sys_write(a1, a2, a3),
-        2 => sys_open(a1),
+        2 => sys_open(a1, a2),
         0 => sys_read(a1, a2, a3),
         3 => sys_close(a1),
         12 => sys_brk(a1),
@@ -326,12 +326,13 @@ fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
     }
 }
 
-fn sys_open(path: u64) -> i64 {
+fn sys_open(path: u64, flags: u64) -> i64 {
     let name = match read_user_str(path) {
         Ok(name) => name,
         Err(errno) => return errno,
     };
-    match process::open(current_process(), name) {
+    let create = flags & 0x40 != 0;
+    match process::open(current_process(), name, create) {
         Some(fd) => fd as i64,
         None => -2,
     }

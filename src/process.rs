@@ -240,8 +240,8 @@ pub fn activate(handle: usize) {
     unsafe { (*PROCESSES[handle].0.get()).space.activate() };
 }
 
-pub fn open(handle: usize, name: &str) -> Option<u64> {
-    let source = vfs::open(name)?;
+pub fn open(handle: usize, name: &str, create: bool) -> Option<u64> {
+    let source = vfs::open(name, create)?;
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
     process.fds[slot] = Some(OpenFile { source, offset: 0 });
@@ -277,7 +277,11 @@ pub fn write(handle: usize, fd: u64, buf: &[u8]) -> i64 {
     let Some(file) = slot else {
         return EBADF;
     };
-    vfs::write(&file.source, buf) as i64
+    let written = vfs::write(&mut file.source, file.offset, buf) as i64;
+    if written > 0 {
+        file.offset += written as usize;
+    }
+    written
 }
 
 pub fn read(handle: usize, fd: u64, buf: &mut [u8]) -> i64 {

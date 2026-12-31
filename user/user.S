@@ -90,6 +90,31 @@ _start:
     mov $8, %rdx
     syscall
 
+    lea outpath(%rip), %rdi
+    mov $0x41, %rsi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_fatwrite
+    mov %rax, %rbx
+    mov $1, %rax
+    mov %rbx, %rdi
+    lea fatpayload(%rip), %rsi
+    mov $17, %rdx
+    syscall
+    cmp $17, %rax
+    jne fail_fatwrite
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_fatwrite
+    mov $1, %rax
+    mov $1, %rdi
+    lea fat_write_ok(%rip), %rsi
+    mov $14, %rdx
+    syscall
+
     xor %rax, %rax
     lea buf(%rip), %rsi
     mov $64, %rdx
@@ -149,7 +174,7 @@ _start:
     mov $14, %rdx
     syscall
 
-    mov $10, %rbp
+    mov $60, %rbp
 send_retry:
     mov $44, %rax
     mov %rbx, %rdi
@@ -161,7 +186,7 @@ send_retry:
     syscall
     cmp $17, %rax
     jne fail_sock
-    mov $500000, %rdx
+    mov $3000000, %rdx
 send_pause:
     dec %rdx
     jnz send_pause
@@ -244,6 +269,16 @@ fail_tty:
     syscall
     mov $60, %rax
     mov $9, %rdi
+    syscall
+
+fail_fatwrite:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_fatwrite(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $11, %rdi
     syscall
 
 fail_sock:
@@ -397,3 +432,11 @@ addrlen:
 sockmsg:
     .ascii "user socket ping\n"
 .equ sockmsglen, . - sockmsg
+outpath:
+    .asciz "/fat/OUT.TXT"
+fatpayload:
+    .ascii "written by user\n"
+fat_write_ok:
+    .ascii "fat write ok\n"
+bad_fatwrite:
+    .ascii "bad fatwrite\n"

@@ -132,6 +132,22 @@ fn setup_bars(root: &mut PciRoot<MmioCam<'static>>, function: DeviceFunction) ->
     true
 }
 
+pub fn write_sector(lba: u64, buf: &[u8]) -> bool {
+    unsafe {
+        let slot = &mut *BLK.0.get();
+        let Some(blk) = slot.as_mut() else {
+            return false;
+        };
+        match blk.write_blocks(lba as usize, buf) {
+            Ok(()) => true,
+            Err(err) => {
+                log::error!("blk write {} failed: {:?}", lba, err);
+                false
+            }
+        }
+    }
+}
+
 pub fn read_sector(lba: u64, buf: &mut [u8]) -> bool {
     unsafe {
         let slot = &mut *BLK.0.get();

@@ -4,6 +4,9 @@ use crate::arch::pci;
 
 const SECTOR: usize = 512;
 const CHAIN_END: u32 = 0x0FFF_FFF8;
+const DIR_ENTRY_SIZE: usize = 32;
+
+static RW_LOCK: Mutex<()> = Mutex::new(());
 
 struct Geometry {
     fat_lba: u64,
@@ -28,6 +31,8 @@ static GEO: Mutex<Geometry> = Mutex::new(Geometry::empty());
 pub struct File {
     pub cluster: u32,
     pub size: u32,
+    pub dir_lba: u64,
+    pub dir_slot: usize,
 }
 
 pub fn init() -> bool {
@@ -128,6 +133,8 @@ pub fn lookup(name: &str) -> Option<File> {
                 let file = File {
                     cluster: dir_entry_cluster(entry),
                     size: u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]),
+                    dir_lba: lba + sector_index as u64,
+                    dir_slot: slot,
                 };
                 let matched = if long_len > 0 {
                     matches_long(&long_name[..long_len], name)
@@ -261,4 +268,238 @@ pub fn read(file: &File, offset: usize, buf: &mut [u8]) -> usize {
         cluster = next_cluster(cluster);
     }
     copied
+}
+
+fn write_fat_entry(cluster: u32, value: u32) -> bool {
+    let geo = GEO.lock();
+    let mut sector = [0u8; SECTOR];
+    let index = cluster as u64 * 4;
+    let lba = geo.fat_lba + index / SECTOR as u64;
+    if !pci::read_sector(lba, &mut sector) {
+        return false;
+    }
+    let offset = (index % SECTOR as u64) as usize;
+    let current = u32::from_le_bytes([
+        sector[offset],
+        sector[offset + 1],
+        sector[offset + 2],
+        sector[offset + 3],
+    ]);
+    let updated = (current & 0xF000_0000) | (value & 0x0FFF_FFFF);
+    sector[offset..offset + 4].copy_from_slice(&updated.to_le_bytes());
+    pci::write_sector(lba, &sector)
+}
+
+fn find_free_cluster() -> Option<u32> {
+    let geo = GEO.lock();
+    let mut sector = [0u8; SECTOR];
+    let entries_per_sector = SECTOR / 4;
+    let mut cluster = 2u32;
+    loop {
+        let index = cluster as u64 * 4;
+        let lba = geo.fat_lba + index / SECTOR as u64;
+        if !pci::read_sector(lba, &mut sector) {
+            return None;
+        }
+        let base = ((index % SECTOR as u64) as usize) / 4;
+        for position in base..entries_per_sector {
+            let entry = u32::from_le_bytes([
+                sector[position * 4],
+                sector[position * 4 + 1],
+                sector[position * 4 + 2],
+                sector[position * 4 + 3],
+            ]) & 0x0FFF_FFFF;
+            if entry == 0 {
+                return Some(cluster);
+            }
+            cluster += 1;
+        }
+    }
+}
+
+fn extend_chain(last: u32) -> Option<u32> {
+    let fresh = find_free_cluster()?;
+    if !write_fat_entry(fresh, 0x0FFF_FFFF) {
+        return None;
+    }
+    if last != 0 && !write_fat_entry(last, fresh) {
+        return None;
+    }
+    Some(fresh)
+}
+
+fn rmw_sector(lba: u64, apply: impl FnOnce(&mut [u8])) -> bool {
+    let mut sector = [0u8; SECTOR];
+    if !pci::read_sector(lba, &mut sector) {
+        return false;
+    }
+    apply(&mut sector);
+    pci::write_sector(lba, &sector)
+}
+
+pub fn create(short_name: &str) -> Option<File> {
+    let _guard = RW_LOCK.lock();
+    let root_cluster = GEO.lock().root_cluster;
+    let mut cluster = root_cluster;
+    for _ in 0..64 {
+        if !(2..CHAIN_END).contains(&cluster) {
+            break;
+        }
+        let sectors = GEO.lock().sectors_per_cluster as usize;
+        let lba = cluster_lba(cluster);
+        for sector_index in 0..sectors {
+            let mut sector = [0u8; SECTOR];
+            if !pci::read_sector(lba + sector_index as u64, &mut sector) {
+                return None;
+            }
+            for slot in 0..SECTOR / DIR_ENTRY_SIZE {
+                let first = sector[slot * DIR_ENTRY_SIZE];
+                if first != 0x00 && first != 0xE5 {
+                    continue;
+                }
+                if !build_short_entry(&mut sector[slot * DIR_ENTRY_SIZE..], short_name) {
+                    return None;
+                }
+                if !pci::write_sector(lba + sector_index as u64, &sector) {
+                    return None;
+                }
+                return Some(File {
+                    cluster: 0,
+                    size: 0,
+                    dir_lba: lba + sector_index as u64,
+                    dir_slot: slot,
+                });
+            }
+        }
+        cluster = next_cluster(cluster);
+    }
+    None
+}
+
+fn build_short_entry(entry: &mut [u8], short_name: &str) -> bool {
+    let mut stem = [b' '; 8];
+    let mut extension = [b' '; 3];
+    let (stem_text, extension_text) = match short_name.split_once('.') {
+        Some(parts) => parts,
+        None => (short_name, ""),
+    };
+    if stem_text.is_empty() || stem_text.len() > 8 || extension_text.len() > 3 {
+        return false;
+    }
+    for (index, byte) in stem_text.to_ascii_uppercase().bytes().enumerate() {
+        stem[index] = byte;
+    }
+    for (index, byte) in extension_text.to_ascii_uppercase().bytes().enumerate() {
+        extension[index] = byte;
+    }
+    for (index, byte) in stem.iter().enumerate() {
+        entry[index] = *byte;
+    }
+    for (index, byte) in extension.iter().enumerate() {
+        entry[8 + index] = *byte;
+    }
+    entry[11] = 0x20;
+    entry[12..28].fill(0);
+    entry[28..32].copy_from_slice(&0u32.to_le_bytes());
+    true
+}
+
+pub fn write(file: &mut File, offset: usize, buf: &[u8]) -> usize {
+    let _guard = RW_LOCK.lock();
+    let sectors = GEO.lock().sectors_per_cluster as usize;
+    let cluster_bytes = sectors * SECTOR;
+    let want = buf.len();
+    let end = offset + want;
+    let mut cluster = file.cluster;
+    let mut last = 0u32;
+    let mut covered = 0usize;
+    for _ in 0..256 {
+        if cluster < 2 || cluster >= CHAIN_END {
+            break;
+        }
+        covered += cluster_bytes;
+        last = cluster;
+        cluster = next_cluster(cluster);
+    }
+    if last == 0 {
+        match extend_chain(0) {
+            Some(first) => {
+                last = first;
+                covered = cluster_bytes;
+                file.cluster = first;
+                if !update_entry_cluster(file, first) {
+                    return 0;
+                }
+            }
+            None => return 0,
+        }
+    }
+    while covered < end {
+        match extend_chain(last) {
+            Some(fresh) => {
+                last = fresh;
+                covered += cluster_bytes;
+            }
+            None => return 0,
+        }
+    }
+    let mut written = 0usize;
+    let mut current = file.cluster;
+    let mut cluster_start = 0usize;
+    for _ in 0..256 {
+        if written == want {
+            break;
+        }
+        if current < 2 || current >= CHAIN_END {
+            break;
+        }
+        let cluster_end = cluster_start + cluster_bytes;
+        if cluster_end > offset {
+            let lo = offset.max(cluster_start);
+            let hi = (offset + want).min(cluster_end);
+            let lba = cluster_lba(current);
+            let mut cursor = lo;
+            while cursor < hi {
+                let within_cluster = cursor - cluster_start;
+                let sector_index = within_cluster / SECTOR;
+                let within = within_cluster % SECTOR;
+                let count = (SECTOR - within).min(hi - cursor);
+                let sector_lba = lba + sector_index as u64;
+                let slice_start = cursor - offset;
+                let applied = rmw_sector(sector_lba, |sector| {
+                    sector[within..within + count]
+                        .copy_from_slice(&buf[slice_start..slice_start + count]);
+                });
+                if !applied {
+                    return written;
+                }
+                written += count;
+                cursor += count;
+            }
+        }
+        cluster_start = cluster_end;
+        current = next_cluster(current);
+    }
+    if end > file.size as usize {
+        if !update_entry_size(file, end as u32) {
+            return written;
+        }
+        file.size = end as u32;
+    }
+    written
+}
+
+fn update_entry_cluster(file: &File, cluster: u32) -> bool {
+    rmw_sector(file.dir_lba, |sector| {
+        let entry = &mut sector[file.dir_slot * DIR_ENTRY_SIZE..];
+        entry[26..28].copy_from_slice(&((cluster & 0xFFFF) as u16).to_le_bytes());
+        entry[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+    })
+}
+
+fn update_entry_size(file: &File, size: u32) -> bool {
+    rmw_sector(file.dir_lba, |sector| {
+        let entry = &mut sector[file.dir_slot * DIR_ENTRY_SIZE..];
+        entry[28..32].copy_from_slice(&size.to_le_bytes());
+    })
 }

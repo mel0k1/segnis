@@ -33,18 +33,16 @@ def tcp_test():
     print("tcp exchange ok", flush=True)
 
 
-def udp_test():
+def udp_test(outbound):
     inbound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    outbound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    outbound.bind(("0.0.0.0", 12347))
-    outbound.settimeout(2)
+    inbound.settimeout(2)
     user_payload = b"user socket ping\n"
     got_user = False
     for attempt in range(30):
         inbound.sendto(b"udp from host", ("127.0.0.1", 12346))
         inbound.sendto(b"hello user socket\n", ("127.0.0.1", 12348))
         try:
-            data, _ = outbound.recvfrom(128)
+            data, _ = listener.recvfrom(128)
         except OSError:
             time.sleep(2)
             continue
@@ -58,6 +56,10 @@ def udp_test():
     print("udp exchange ok", flush=True)
 
 
+listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+listener.bind(("0.0.0.0", 12347))
+listener.settimeout(2)
 tcp_test()
-udp_test()
+udp_test(listener)
+listener.close()
 print("net test ok", flush=True)

@@ -81,6 +81,8 @@ jobs:
           grep -q "udp recv ok" serial.log || { echo "udp marker missing"; exit 1; }
           grep -q "sock send ok" serial.log || { echo "sock send marker missing"; exit 1; }
           grep -q "sock recv ok" serial.log || { echo "sock recv marker missing"; exit 1; }
+          grep -q "fat write ok" serial.log || { echo "fat write marker missing"; exit 1; }
+          mtype -i disk.img ::/OUT.TXT | grep -q "written by user" || { echo "fat rw verify failed"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
