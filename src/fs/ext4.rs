@@ -3,7 +3,7 @@ use core::fmt::Debug;
 
 use alloc::boxed::Box;
 use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::vec;
 use ext4_view::{Ext4, Ext4Read};
 use log::info;
 use spin::Mutex;
@@ -72,14 +72,13 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
     match entry {
         Some(entry) => {
             if entry.data.len() < length {
-                entry.data.resize(length, 0);
+                let missing = length - entry.data.len();
+                entry.data.extend(core::iter::repeat(0).take(missing));
             }
             entry.data[offset as usize..length].copy_from_slice(buf);
         }
         None => {
-            let mut data = Vec::new();
-            data.resize(length, 0);
-            data[offset as usize..length].copy_from_slice(buf);
+            let data = vec![0u8; length];
             overlay.push(OverlayEntry {
                 path: String::from(path),
                 data,
