@@ -597,6 +597,93 @@ cwd_verify:
     mov $8, %rdx
     syscall
 
+    lea extdir(%rip), %rdi
+    xor %rsi, %rsi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_dents
+    mov %rax, %rbx
+    lea dentsbuf(%rip), %rsi
+    mov $512, %rdx
+    mov %rbx, %rdi
+    mov $217, %rax
+    syscall
+    cmp $0, %rax
+    jle fail_dents
+    lea dentsbuf(%rip), %rsi
+    lea dentscheck(%rip), %rdi
+    mov %rax, %r12
+    mov $8, %rcx
+    xor %r13, %r13
+dents_scan:
+    mov (%rsi), %al
+    cmp (%rdi), %al
+    jne dents_next
+    inc %rsi
+    inc %rdi
+    inc %r13
+    cmp $8, %r13
+    je dents_found
+    jmp dents_scan
+dents_next:
+    sub %r13, %rsi
+    xor %r13, %r13
+    inc %rsi
+    dec %r12
+    jnz dents_scan
+    jmp fail_dents
+dents_found:
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea dents_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+
+    lea asmdir(%rip), %rdi
+    mov $0x1FF, %rsi
+    mov $83, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_dops
+    lea asmfile(%rip), %rdi
+    mov $0x41, %rsi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_dops
+    mov %rax, %rbx
+    mov $1, %rax
+    mov %rbx, %rdi
+    lea dopsdata(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    cmp $11, %rax
+    jne fail_dops
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    mov $-100, %rdi
+    lea asmfile(%rip), %rsi
+    xor %rdx, %rdx
+    mov $263, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_dops
+    lea asmdir(%rip), %rdi
+    mov $84, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_dops
+    mov $1, %rax
+    mov $1, %rdi
+    lea dops_ok(%rip), %rsi
+    mov $9, %rdx
+    syscall
+
     mov $0x1002, %rdi
     lea tlsbuf(%rip), %rsi
     mov $158, %rax
@@ -732,7 +819,46 @@ musl_parent:
     lea musl_ok(%rip), %rsi
     mov $9, %rdx
     syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je fs_child
+fs_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_fs
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_fs
+    mov $1, %rax
+    mov $1, %rdi
+    lea fs_ok(%rip), %rsi
+    mov $7, %rdx
+    syscall
     jmp groups_start
+fs_child:
+    lea fspath(%rip), %rdi
+    lea fsargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $33, %rdi
+    syscall
+
+fail_fs:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_fs(%rip), %rsi
+    mov $7, %rdx
+    syscall
+    mov $60, %rax
+    mov $34, %rdi
+    syscall
 musl_child:
     lea muslpath(%rip), %rdi
     lea muslargv(%rip), %rsi
@@ -1124,6 +1250,26 @@ fail_stat:
     mov $29, %rdi
     syscall
 
+fail_dops:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_dops(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $32, %rdi
+    syscall
+
+fail_dents:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_dents(%rip), %rsi
+    mov $14, %rdx
+    syscall
+    mov $60, %rax
+    mov $31, %rdi
+    syscall
+
 fail_cwd:
     mov $1, %rax
     mov $1, %rdi
@@ -1363,6 +1509,26 @@ fat_write_ok:
     .ascii "fat write ok\n"
 bad_fatwrite:
     .ascii "bad fatwrite\n"
+extdir:
+    .asciz "/ext4"
+dentsbuf:
+    .skip 512
+dentscheck:
+    .ascii "TEST.TXT"
+asmdir:
+    .asciz "/ext4/ASM.DIR"
+asmfile:
+    .asciz "/ext4/ASM.DIR/f.txt"
+dopsdata:
+    .ascii "dops data\n"
+dops_ok:
+    .ascii "dops ok\n"
+bad_dops:
+    .ascii "bad dops\n"
+dents_ok:
+    .ascii "getdents ok\n"
+bad_dents:
+    .ascii "bad getdents\n"
 statpath:
     .asciz "/ext4/TEST.TXT"
 statbuf:
@@ -1443,3 +1609,15 @@ musl_ok:
     .ascii "musl ok\n"
 bad_musl:
     .ascii "bad musl\n"
+fspath:
+    .asciz "/ext4/FS.BIN"
+fsarg1:
+    .asciz "fs"
+fsargv:
+    .quad fspath
+    .quad fsarg1
+    .quad 0
+fs_ok:
+    .ascii "fs ok\n"
+bad_fs:
+    .ascii "bad fs\n"

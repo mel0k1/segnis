@@ -108,7 +108,7 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: программа на Rust, собранная под x86_64-unknown-linux-musl, работает без правок - проверяется CI (маркер musl ok).
 
-## этап 10 - POSIX-обвязка файлов и дескрипторов
+## этап 10 - POSIX-обвязка файлов и дескрипторов (готов)
 
 Покрытие syscall выросло до ~37 вызовов; для обычного кода на std не хватает всей файловой обвязки. Сюда:
 
@@ -122,7 +122,10 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - getcwd (79), chdir (80), openat (257) с relative-путями
 - MAX_FDS 8 -> 256 (bitmap аллокация), MAX_PROCESSES 16 -> 64
 
-Критерий: юзер-тест обходит каталог /ext4 (getdents ok), создаёт и удаляет файлы и каталог (unlink ok, mkdir ok), seek-ит файл (lseek ok); Rust-программа с std::fs читает список файлов и копирует файл без правок.
+- выполнено: fd-таблица 256 с fd_flags/file_flags, lseek (8), pread64/pwrite64, readv/writev, fcntl (F_DUPFD/F_GETFD/F_SETFD/F_GETFL/F_SETFL/F_DUPFD_CLOEXEC), ioctl (TCGETS/TIOCGWINSZ), dup3, pipe2, getcwd/chdir/openat (cwd в процессе, AT_FDCWD и dirfd-каталоги), stat/fstat/newfstatat (kernel struct stat), statx, getdents64 (/, initfs, fat, ext4 с вложенными каталогами), mkdir/mkdirat, rmdir/unlinkat/unlink, rename/renameat/renameat2 (native ext4: insert/remove записей с merge rec_len, освобождение блоков/инодов/счётчиков), copy_file_range, fchmod/chown заглушки, gettid, O_TRUNC, MAX_FDS 256, MAX_PROCESSES 64, стек процессов расширен до 64 страниц
+- фиксы по ходу: d_name в linux_dirent64 на смещении 19 (d_type на 18, раньше писались со сдвигом), musl stat() идёт через newfstatat с kernel struct stat (не statx), fs::copy зовёт copy_file_range, remove_file - unlink (87)
+
+Критерий: юзер-тест обходит каталог /ext4 (getdents ok), создаёт и удаляет файлы и каталог (dops ok), seek-ит файл (lseek ok); Rust-программа с std::fs (user/musl_fs.rs) читает список файлов, копирует, переименовывает и удаляет без правок (fs ok) - проверяется CI; образ на хосте содержит MOVED.TXT с данными после rename.
 
 ## этап 11 - время и таймеры
 

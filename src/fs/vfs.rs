@@ -126,6 +126,73 @@ pub fn stat(path: &str) -> Option<StatInfo> {
     None
 }
 
+pub fn list_dir(path: &str) -> Option<alloc::vec::Vec<(alloc::string::String, u64, bool)>> {
+    let rest = path.strip_prefix('/')?;
+    if rest.is_empty() {
+        return Some(alloc::vec![
+            (alloc::string::String::from("initfs"), 5, true),
+            (alloc::string::String::from("fat"), 4, true),
+            (alloc::string::String::from("ext4"), 3, true),
+            (alloc::string::String::from("dev"), 6, true),
+        ]);
+    }
+    if rest == "initfs" {
+        return Some(
+            initfs::list()
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (alloc::string::String::from(*name), index as u64 + 10, false))
+                .collect(),
+        );
+    }
+    if rest == "fat" {
+        return fat::list();
+    }
+    if rest == "ext4" {
+        return ext4::list("");
+    }
+    if let Some(sub) = rest.strip_prefix("ext4/") {
+        return ext4::list(sub);
+    }
+    None
+}
+
+pub fn mkdir(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    if let Some(sub) = rest.strip_prefix("ext4/") {
+        return ext4::native_mkdir(sub);
+    }
+    false
+}
+
+pub fn unlink(path: &str, remove_dir: bool) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    if let Some(sub) = rest.strip_prefix("ext4/") {
+        return ext4::native_unlink(sub, remove_dir);
+    }
+    false
+}
+
+pub fn rename(old_path: &str, new_path: &str) -> bool {
+    let Some(old_rest) = old_path.strip_prefix('/') else {
+        return false;
+    };
+    let Some(new_rest) = new_path.strip_prefix('/') else {
+        return false;
+    };
+    if let (Some(old_sub), Some(new_sub)) = (
+        old_rest.strip_prefix("ext4/"),
+        new_rest.strip_prefix("ext4/"),
+    ) {
+        return ext4::native_rename(old_sub, new_sub);
+    }
+    false
+}
+
 pub fn stat_source(source: &FileSource) -> Option<StatInfo> {
     match source {
         FileSource::Initfs(index) => Some(StatInfo {

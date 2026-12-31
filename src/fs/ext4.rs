@@ -393,8 +393,312 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
 }
 
 fn dir_lookup(disk: usize, geo: &Geometry, name: &str) -> Option<u32> {
+    let mut current = ROOT_INO;
+    for component in name.split('/').filter(|component| !component.is_empty()) {
+        current = lookup_in(disk, geo, current, component)?;
+    }
+    Some(current)
+}
+
+fn parent_leaf(path: &str) -> Option<(&str, &str)> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.rfind('/') {
+        Some(index) => Some((&trimmed[..index], &trimmed[index + 1..])),
+        None => Some(("", trimmed)),
+    }
+}
+
+fn dir_ino_of(disk: usize, geo: &Geometry, dir_path: &str) -> Option<u32> {
+    if dir_path.is_empty() {
+        Some(ROOT_INO)
+    } else {
+        dir_lookup(disk, geo, dir_path)
+    }
+}
+
+fn remove_in(disk: usize, geo: &Geometry, dir_ino: u32, name: &str) -> bool {
     let mut inode = [0u8; 256];
-    if !inode_read(disk, geo, ROOT_INO, &mut inode) {
+    if !inode_read(disk, geo, dir_ino, &mut inode) {
+        return false;
+    }
+    let Some((start, len)) = first_extent_block(&inode) else {
+        return false;
+    };
+    let mut block = [0u8; BLOCK];
+    for index in 0..len {
+        if !read_block(disk, start + index, &mut block) {
+            return false;
+        }
+        let mut offset = 0usize;
+        let mut previous = None;
+        while offset + 8 <= BLOCK {
+            let rec_len = u16::from_le_bytes([block[offset + 4], block[offset + 5]]) as usize;
+            if rec_len < 8 || offset + rec_len > BLOCK {
+                break;
+            }
+            let name_len = block[offset + 6] as usize;
+            if name_len == name.len()
+                && &block[offset + 8..offset + 8 + name_len] == name.as_bytes()
+            {
+                match previous {
+                    Some(prev) => {
+                        let prev_len =
+                            u16::from_le_bytes([block[prev + 4], block[prev + 5]]) as usize;
+                        let merged = prev_len + rec_len;
+                        block[prev + 4..prev + 6].copy_from_slice(&(merged as u16).to_le_bytes());
+                    }
+                    None => {
+                        block[offset..offset + 4].copy_from_slice(&0u32.to_le_bytes());
+                        block[offset + 6] = 0;
+                    }
+                }
+                return write_block(disk, start + index, &block);
+            }
+            previous = Some(offset);
+            offset += rec_len;
+        }
+    }
+    false
+}
+
+fn bump_desc(disk: usize, geo: &Geometry, offset: usize, delta: i32) {
+    let mut desc = [0u8; BLOCK];
+    if !read_block(disk, geo.desc_block, &mut desc) {
+        return;
+    }
+    let count = u16::from_le_bytes([desc[offset], desc[offset + 1]]) as i32;
+    let updated = (count + delta).max(0) as u16;
+    desc[offset..offset + 2].copy_from_slice(&updated.to_le_bytes());
+    write_block(disk, geo.desc_block, &desc);
+}
+
+fn free_extent_blocks(disk: usize, geo: &Geometry, inode: &[u8; 256]) -> u32 {
+    let entries = u16::from_le_bytes([inode[42], inode[43]]) as usize;
+    let mut freed = 0u32;
+    for index in 0..entries {
+        let entry = 52 + index * 12;
+        let len = u16::from_le_bytes([inode[entry + 4], inode[entry + 5]]) as u32;
+        let start = u32::from_le_bytes([
+            inode[entry + 8],
+            inode[entry + 9],
+            inode[entry + 10],
+            inode[entry + 11],
+        ]);
+        for step in 0..len {
+            let bit = start + step - geo.first_data_block;
+            if bitmap_free(disk, geo, geo.block_bitmap, bit, 12) {
+                freed += 1;
+            }
+        }
+    }
+    freed
+}
+
+pub fn native_mkdir(path: &str) -> bool {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let Some(geo) = GEO.lock().as_ref().cloned() else {
+            return false;
+        };
+        let disk = geo.disk;
+        if dir_lookup(disk, &geo, path).is_some() {
+            return true;
+        }
+        let Some((parent, leaf)) = parent_leaf(path) else {
+            return false;
+        };
+        let Some(parent_ino) = dir_ino_of(disk, &geo, parent) else {
+            return false;
+        };
+        let Some(bit) = bitmap_alloc(disk, &geo, geo.inode_bitmap, 14) else {
+            return false;
+        };
+        let dir_ino = bit + 1;
+        let Some(block_bit) = bitmap_alloc(disk, &geo, geo.block_bitmap, 12) else {
+            return false;
+        };
+        let block_no = block_bit + geo.first_data_block;
+        sb_free_blocks(disk, 1);
+        let mut data = [0u8; BLOCK];
+        data[0..4].copy_from_slice(&dir_ino.to_le_bytes());
+        data[4..6].copy_from_slice(&12u16.to_le_bytes());
+        data[6] = 1;
+        data[7] = 2;
+        data[8] = b'.';
+        data[12..16].copy_from_slice(&ROOT_INO.to_le_bytes());
+        data[16..18].copy_from_slice(&(BLOCK as u16 - 12).to_le_bytes());
+        data[18] = 2;
+        data[19] = 2;
+        data[20] = b'.';
+        data[21] = b'.';
+        write_block(disk, block_no, &data);
+        let mut inode = [0u8; 256];
+        inode[0..2].copy_from_slice(&0x41EDu16.to_le_bytes());
+        inode[4..8].copy_from_slice(&(BLOCK as u32).to_le_bytes());
+        inode[26..28].copy_from_slice(&2u16.to_le_bytes());
+        inode[28..32].copy_from_slice(&2u32.to_le_bytes());
+        inode[32..36].copy_from_slice(&EXTENTS_FL.to_le_bytes());
+        inode[40] = 0x0A;
+        inode[41] = 0xF3;
+        inode[42..44].copy_from_slice(&1u16.to_le_bytes());
+        inode[44] = 4;
+        inode[56..58].copy_from_slice(&1u16.to_le_bytes());
+        inode[60..64].copy_from_slice(&block_no.to_le_bytes());
+        if !inode_write(disk, &geo, dir_ino, &inode) {
+            return false;
+        }
+        bump_desc(disk, &geo, 16, 1);
+        if !insert_in(disk, &geo, parent_ino, leaf, dir_ino) {
+            return false;
+        }
+        sb_free_inodes(disk, 1);
+        blockcache::flush(disk);
+        remount();
+        true
+    })
+}
+
+pub fn native_unlink(path: &str, remove_dir: bool) -> bool {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let Some(geo) = GEO.lock().as_ref().cloned() else {
+            return false;
+        };
+        let disk = geo.disk;
+        let Some(ino) = dir_lookup(disk, &geo, path) else {
+            return false;
+        };
+        if ino <= 11 {
+            return false;
+        }
+        let Some((parent, leaf)) = parent_leaf(path) else {
+            return false;
+        };
+        let Some(parent_ino) = dir_ino_of(disk, &geo, parent) else {
+            return false;
+        };
+        let mut inode = [0u8; 256];
+        if !inode_read(disk, &geo, ino, &mut inode) {
+            return false;
+        }
+        let is_dir = u16::from_le_bytes([inode[0], inode[1]]) & 0xF000 == 0x4000;
+        if is_dir != remove_dir {
+            return false;
+        }
+        if is_dir {
+            let entries = list_dir_ino(disk, &geo, ino).unwrap_or_default();
+            if entries
+                .iter()
+                .any(|(name, entry_ino, _)| *entry_ino != 0 && name != "." && name != "..")
+            {
+                return false;
+            }
+            if free_extent_blocks(disk, &geo, &inode) > 0 {
+                sb_free_blocks(disk, 1);
+            }
+            bump_desc(disk, &geo, 16, -1);
+        } else {
+            let freed = free_extent_blocks(disk, &geo, &inode);
+            if freed > 0 {
+                sb_free_blocks(disk, freed);
+            }
+        }
+        let bit = (ino - 1) % geo.inodes_per_group;
+        let _ = bitmap_free(disk, &geo, geo.inode_bitmap, bit, 14);
+        sb_free_inodes(disk, 1);
+        inode[26..28].copy_from_slice(&0u16.to_le_bytes());
+        inode[44..48].copy_from_slice(&1u32.to_le_bytes());
+        inode[42..44].copy_from_slice(&0u16.to_le_bytes());
+        let _ = inode_write(disk, &geo, ino, &inode);
+        if !remove_in(disk, &geo, parent_ino, leaf) {
+            return false;
+        }
+        blockcache::flush(disk);
+        remount();
+        true
+    })
+}
+
+fn list_dir_ino(
+    disk: usize,
+    geo: &Geometry,
+    ino: u32,
+) -> Option<alloc::vec::Vec<(alloc::string::String, u32, bool)>> {
+    let mut inode = [0u8; 256];
+    if !inode_read(disk, geo, ino, &mut inode) {
+        return None;
+    }
+    let (start, len) = first_extent_block(&inode)?;
+    let mut entries = alloc::vec::Vec::new();
+    let mut block = [0u8; BLOCK];
+    for index in 0..len {
+        if !read_block(disk, start + index, &mut block) {
+            return None;
+        }
+        let mut offset = 0usize;
+        while offset + 8 <= BLOCK {
+            let entry_ino = u32::from_le_bytes([
+                block[offset],
+                block[offset + 1],
+                block[offset + 2],
+                block[offset + 3],
+            ]);
+            let rec_len = u16::from_le_bytes([block[offset + 4], block[offset + 5]]) as usize;
+            if rec_len < 8 || offset + rec_len > BLOCK {
+                break;
+            }
+            let name_len = block[offset + 6] as usize;
+            let ftype = block[offset + 7];
+            if name_len > 0 {
+                let name = alloc::string::String::from_utf8_lossy(
+                    &block[offset + 8..offset + 8 + name_len],
+                )
+                .into_owned();
+                entries.push((name, entry_ino, ftype == 2));
+            }
+            offset += rec_len;
+        }
+    }
+    Some(entries)
+}
+
+pub fn native_rename(old_path: &str, new_path: &str) -> bool {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let Some(geo) = GEO.lock().as_ref().cloned() else {
+            return false;
+        };
+        let disk = geo.disk;
+        let Some(ino) = dir_lookup(disk, &geo, old_path) else {
+            return false;
+        };
+        let Some((old_parent, old_leaf)) = parent_leaf(old_path) else {
+            return false;
+        };
+        let Some((new_parent, new_leaf)) = parent_leaf(new_path) else {
+            return false;
+        };
+        let Some(old_pino) = dir_ino_of(disk, &geo, old_parent) else {
+            return false;
+        };
+        let Some(new_pino) = dir_ino_of(disk, &geo, new_parent) else {
+            return false;
+        };
+        if !insert_in(disk, &geo, new_pino, new_leaf, ino) {
+            return false;
+        }
+        if !remove_in(disk, &geo, old_pino, old_leaf) {
+            return false;
+        }
+        blockcache::flush(disk);
+        remount();
+        true
+    })
+}
+
+fn lookup_in(disk: usize, geo: &Geometry, dir_ino: u32, name: &str) -> Option<u32> {
+    let mut inode = [0u8; 256];
+    if !inode_read(disk, geo, dir_ino, &mut inode) {
         return None;
     }
     let (start, len) = first_extent_block(&inode)?;
@@ -428,9 +732,55 @@ fn dir_lookup(disk: usize, geo: &Geometry, name: &str) -> Option<u32> {
     None
 }
 
-fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
+pub fn list(path: &str) -> Option<alloc::vec::Vec<(alloc::string::String, u64, bool)>> {
+    let guard = GEO.lock();
+    let geo = guard.as_ref()?;
+    let ino = if path.is_empty() {
+        ROOT_INO
+    } else {
+        dir_lookup(geo.disk, geo, path)?
+    };
     let mut inode = [0u8; 256];
-    if !inode_read(disk, geo, ROOT_INO, &mut inode) {
+    if !inode_read(geo.disk, geo, ino, &mut inode) {
+        return None;
+    }
+    let (start, len) = first_extent_block(&inode)?;
+    let mut entries = alloc::vec::Vec::new();
+    let mut block = [0u8; BLOCK];
+    for index in 0..len {
+        if !read_block(geo.disk, start + index, &mut block) {
+            return None;
+        }
+        let mut offset = 0usize;
+        while offset + 8 <= BLOCK {
+            let entry_ino = u32::from_le_bytes([
+                block[offset],
+                block[offset + 1],
+                block[offset + 2],
+                block[offset + 3],
+            ]);
+            let rec_len = u16::from_le_bytes([block[offset + 4], block[offset + 5]]) as usize;
+            if rec_len < 8 || offset + rec_len > BLOCK {
+                break;
+            }
+            let name_len = block[offset + 6] as usize;
+            let ftype = block[offset + 7];
+            if entry_ino != 0 && name_len > 0 {
+                let name = alloc::string::String::from_utf8_lossy(
+                    &block[offset + 8..offset + 8 + name_len],
+                )
+                .into_owned();
+                entries.push((name, entry_ino as u64, ftype == 2));
+            }
+            offset += rec_len;
+        }
+    }
+    Some(entries)
+}
+
+fn insert_in(disk: usize, geo: &Geometry, dir_ino: u32, name: &str, ino: u32) -> bool {
+    let mut inode = [0u8; 256];
+    if !inode_read(disk, geo, dir_ino, &mut inode) {
         return false;
     }
     let Some((start, _len)) = first_extent_block(&inode) else {
@@ -466,7 +816,7 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
 }
 
 pub fn is_dir(path: &str) -> bool {
-    stat(path).map_or(false, |info| info.mode & 0xF000 == 0x4000)
+    stat(path).is_some_and(|info| info.mode & 0xF000 == 0x4000)
 }
 
 pub fn stat(path: &str) -> Option<crate::fs::vfs::StatInfo> {
@@ -584,6 +934,13 @@ pub fn native_create(path: &str) -> bool {
         if dir_lookup(geo.disk, &geo, path).is_some() {
             return true;
         }
+        let Some((parent, leaf)) = parent_leaf(path) else {
+            return false;
+        };
+        let Some(parent_ino) = dir_ino_of(geo.disk, &geo, parent) else {
+            return false;
+        };
+        let _ = parent_ino;
         let Some(bit) = bitmap_alloc(geo.disk, &geo, geo.inode_bitmap, 16) else {
             return false;
         };
@@ -598,8 +955,13 @@ pub fn native_create(path: &str) -> bool {
         inode[56..58].copy_from_slice(&1u16.to_le_bytes());
         inode[60..64].copy_from_slice(&0u32.to_le_bytes());
         let real_ino = ino;
+        let parent_final = if parent.is_empty() {
+            ROOT_INO
+        } else {
+            dir_ino_of(geo.disk, &geo, parent).unwrap_or(ROOT_INO)
+        };
         let ok = inode_write(geo.disk, &geo, real_ino, &inode)
-            && dir_insert(geo.disk, &geo, path, real_ino);
+            && insert_in(geo.disk, &geo, parent_final, leaf, real_ino);
         if !ok {
             log::debug!("native create failed");
             return false;

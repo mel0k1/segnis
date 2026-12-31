@@ -46,6 +46,8 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_hello.rs -o MUSL.BIN
           debugfs -w -R "write MUSL.BIN MUSL.BIN" ext4.img
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_fs.rs -o FS.BIN
+          debugfs -w -R "write FS.BIN FS.BIN" ext4.img
       - run: make iso
       - name: smoke test
         run: |
@@ -90,6 +92,9 @@ jobs:
           grep -q "sendfile ok" serial.log || { echo "sendfile marker missing"; exit 1; }
           grep -q "orphan file ok" serial.log || { echo "orphan marker missing"; exit 1; }
           grep -q "musl ok" serial.log || { echo "musl marker missing"; exit 1; }
+          grep -q "getdents ok" serial.log || { echo "getdents marker missing"; exit 1; }
+          grep -q "dops ok" serial.log || { echo "dops marker missing"; exit 1; }
+          grep -q "fs ok" serial.log || { echo "fs marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }

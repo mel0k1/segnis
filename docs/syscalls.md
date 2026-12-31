@@ -9,6 +9,8 @@
 
 ## Файлы и память
 
+Реализовано в этапе 10: lseek/pread64/pwrite64/readv/writev, fcntl, ioctl (TIOCGWINSZ/TCGETS), dup3/pipe2, getcwd/chdir/openat с cwd в процессе, stat/fstat/newfstatat (kernel struct stat) и statx, getdents64 (каталоги ext4/FAT32/initfs/корень), mkdir/mkdirat/rmdir/unlinkat/unlink, rename/renameat/renameat2, copy_file_range, fchmod/chown-заглушки, gettid, unlink (87).
+
 | Номер | Имя | Поведение |
 |---|---|---|
 | 0 | `read(fd, buf, count)` | чтение из fd; pipe без данных возвращает EAGAIN |
@@ -19,7 +21,32 @@
 | 10 | `mprotect(addr, len, prot)` | смена прав страниц в диапазоне |
 | 11 | `munmap(addr, len)` | снятие маппинга, освобождение фреймов |
 | 12 | `brk(addr)` | heap поверх VMA `0x5000_0000..0x5800_0000`; addr=0 возвращает текущую границу |
+| 4 | `stat(path, buf)` | kernel struct stat |
+| 5 | `fstat(fd, buf)` | по дескриптору |
+| 8 | `lseek(fd, off, whence)` | SEEK_SET/CUR/END; ESPIPE для tty/pipe/сокетов |
+| 17 | `pread64(fd, buf, len, off)` | чтение по офсету без сдвига |
+| 18 | `pwrite64(fd, buf, len, off)` | запись по офсету |
+| 19 | `readv(fd, iov, cnt)` | векторное чтение |
+| 20 | `writev(fd, iov, cnt)` | векторная запись |
 | 40 | `sendfile(out, in, offset*, count)` | копирование out <- in; офсет источника по указателю или файловый офсет; лимит 1 МБ; EAGAIN трактуется как EOF |
+| 72 | `fcntl(fd, cmd, arg)` | F_DUPFD/F_GETFD/F_SETFD/F_GETFL/F_SETFL/F_DUPFD_CLOEXEC |
+| 79 | `getcwd(buf, size)` | текущий каталог процесса |
+| 80 | `chdir(path)` | смена каталога (только существующие каталоги) |
+| 82 | `rename(old, new)` | нативный ext4 |
+| 83 | `mkdir(path, mode)` | нативный ext4: инод, блок с . и .., дир-запись |
+| 84 | `rmdir(path)` | проверка пустоты, освобождение блока и инода |
+| 86/87 | `unlink(path)` | удаление записи, блоков, инода и счётчиков |
+| 16 | `ioctl(fd, cmd, arg)` | TIOCGWINSZ и TCGETS для tty, ENOTTY остальным |
+| 217 | `getdents64(fd, buf, len)` | обход каталогов: /, initfs, fat, ext4 с вложенными каталогами |
+| 257 | `openat(dirfd, path, flags)` | AT_FDCWD и dirfd на каталог |
+| 258 | `mkdirat(dirfd, path, mode)` | mkdir с dirfd |
+| 262 | `newfstatat(dirfd, path, buf, flags)` | stat-семейство, AT_EMPTY_PATH |
+| 263 | `unlinkat(dirfd, path, flags)` | AT_REMOVEDIR |
+| 264/316 | `renameat/renameat2` | перенос записи между каталогами |
+| 292 | `dup3(old, new, flags)` | dup2 с O_CLOEXEC |
+| 293 | `pipe2(fds, flags)` | pipe с O_NONBLOCK |
+| 326 | `copy_file_range(in, off*, out, off*, len, f)` | копирование между fd с офсетами |
+| 332 | `statx(dirfd, path, flags, mask, buf)` | полная statx-структура |
 | 22 | `pipe(fds[2])` | пара дескрипторов, буфер 4 КБ, наследуется fork'ом |
 | 32 | `dup(fd)` | клон дескриптора |
 | 33 | `dup2(old, new)` | клон в конкретный слот |

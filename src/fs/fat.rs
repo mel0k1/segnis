@@ -337,6 +337,84 @@ fn rmw_sector(lba: u64, apply: impl FnOnce(&mut [u8])) -> bool {
     pci::write_sector(0, lba, &sector)
 }
 
+pub fn list() -> Option<alloc::vec::Vec<(alloc::string::String, u64, bool)>> {
+    let root_cluster = GEO.lock().root_cluster;
+    let mut cluster = root_cluster;
+    let mut entries = alloc::vec::Vec::new();
+    for _ in 0..64 {
+        if !(2..CHAIN_END).contains(&cluster) {
+            break;
+        }
+        let sectors = GEO.lock().sectors_per_cluster as usize;
+        let lba = cluster_lba(cluster);
+        for sector_index in 0..sectors {
+            let mut sector = [0u8; SECTOR];
+            if !pci::read_sector(0, lba + sector_index as u64, &mut sector) {
+                return Some(entries);
+            }
+            let mut long_name = [0u16; 256];
+            let mut long_len = 0usize;
+            for slot in 0..SECTOR / 32 {
+                let entry = &sector[slot * 32..slot * 32 + 32];
+                let first = entry[0];
+                if first == 0 {
+                    return Some(entries);
+                }
+                if first == 0xE5 {
+                    long_len = 0;
+                    continue;
+                }
+                let attrs = entry[11];
+                if attrs & 0x3F == 0x0F {
+                    long_len = collect_long_name(entry, &mut long_name, long_len);
+                    continue;
+                }
+                if attrs & 0x08 != 0 {
+                    long_len = 0;
+                    continue;
+                }
+                let name = if long_len > 0 {
+                    let mut bytes = [0u8; 256];
+                    let mut len = 0usize;
+                    for &code in long_name[..long_len].iter().take_while(|&&code| code != 0) {
+                        if code <= 0x7F && len < 256 {
+                            bytes[len] = code as u8;
+                            len += 1;
+                        }
+                    }
+                    alloc::string::String::from_utf8_lossy(&bytes[..len]).into_owned()
+                } else {
+                    let mut short = [0u8; 12];
+                    let mut len = 0usize;
+                    for &byte in &entry[0..8] {
+                        if byte == b' ' {
+                            break;
+                        }
+                        short[len] = byte;
+                        len += 1;
+                    }
+                    if entry[8] != b' ' {
+                        short[len] = b'.';
+                        len += 1;
+                        for &byte in &entry[8..11] {
+                            if byte == b' ' {
+                                break;
+                            }
+                            short[len] = byte;
+                            len += 1;
+                        }
+                    }
+                    alloc::string::String::from_utf8_lossy(&short[..len]).into_owned()
+                };
+                long_len = 0;
+                entries.push((name, dir_entry_cluster(entry) as u64, attrs & 0x10 != 0));
+            }
+        }
+        cluster = next_cluster(cluster);
+    }
+    Some(entries)
+}
+
 pub fn create(short_name: &str) -> Option<File> {
     let _guard = RW_LOCK.lock();
     let root_cluster = GEO.lock().root_cluster;

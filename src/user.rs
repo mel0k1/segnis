@@ -73,19 +73,24 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
             }
         }
     }
-    let frame = frame::alloc()?;
     let stack_flags = PageTableFlags::PRESENT
         | PageTableFlags::WRITABLE
         | PageTableFlags::USER_ACCESSIBLE
         | PageTableFlags::NO_EXECUTE;
-    let stack_page = Page::<Size4KiB>::containing_address(VirtAddr::new(USER_STACK_TOP - 0x1000));
-    unsafe {
-        mapper
-            .map_to(stack_page, frame, stack_flags, &mut Adapter)
-            .expect("user stack map")
-            .flush();
-        let stack_virt = paging::phys_to_virt(frame.start_address());
-        core::ptr::write_bytes(stack_virt.as_u64() as *mut u8, 0, 0x1000);
+    const STACK_PAGES: u64 = 64;
+    let mut stack_cursor = USER_STACK_TOP - STACK_PAGES * 0x1000;
+    while stack_cursor < USER_STACK_TOP {
+        let frame = frame::alloc()?;
+        let stack_page = Page::<Size4KiB>::containing_address(VirtAddr::new(stack_cursor));
+        unsafe {
+            mapper
+                .map_to(stack_page, frame, stack_flags, &mut Adapter)
+                .expect("user stack map")
+                .flush();
+            let stack_virt = paging::phys_to_virt(frame.start_address());
+            core::ptr::write_bytes(stack_virt.as_u64() as *mut u8, 0, 0x1000);
+        }
+        stack_cursor += 0x1000;
     }
     let mut phdr = 0u64;
     for ph in elf.program_headers.iter() {
