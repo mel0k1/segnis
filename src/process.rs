@@ -352,7 +352,7 @@ pub fn close(handle: usize, fd: u64) -> i64 {
 pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let target = addr.as_u64() & !0xfff;
-    if target < HEAP_BASE || target >= HEAP_LIMIT {
+    if !(HEAP_BASE..HEAP_LIMIT).contains(&target) {
         return process.heap_top;
     }
     if process.vma_count == 0 {
@@ -410,8 +410,7 @@ pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
             return -12;
         }
         let mut overlap = false;
-        for index in 0..process.vma_count {
-            let vma = process.vmas[index];
+        for vma in process.vmas[..process.vma_count].iter() {
             if candidate < vma.end && vma.start < candidate + pages {
                 candidate = (vma.end + 0xfff) & !0xfff;
                 overlap = true;
