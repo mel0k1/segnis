@@ -424,36 +424,37 @@ pub fn mmap(handle: usize, _addr: u64, length: u64, prot: u64) -> i64 {
     if process.vma_count == process.vmas.len() {
         return -12;
     }
-    let writable = prot & 2 != 0;
-    let executable = prot & 4 != 0;
+    let vma = Vma {
+        start: candidate,
+        end: candidate + pages,
+        writable: prot & 2 != 0,
+        executable: prot & 4 != 0,
+    };
+    map_vma(&mut process.space, &vma);
+    process.vmas[process.vma_count] = vma;
+    process.vma_count += 1;
+    candidate as i64
+}
+
+fn map_vma(space: &mut AddressSpace, vma: &Vma) {
     let mut flags =
         PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
-    if writable {
+    if vma.writable {
         flags |= PageTableFlags::WRITABLE;
     }
-    if executable {
+    if vma.executable {
         flags &= !PageTableFlags::NO_EXECUTE;
     }
-    let mut cursor = candidate;
-    while cursor < candidate + pages {
+    let mut cursor = vma.start;
+    while cursor < vma.end {
         let Some(frame) = frame::alloc() else {
-            return -12;
+            return;
         };
-        process
-            .space
-            .map_user_page(VirtAddr::new(cursor), frame, flags);
+        space.map_user_page(VirtAddr::new(cursor), frame, flags);
         let zero = paging::phys_to_virt(frame.start_address());
         unsafe { core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000) };
         cursor += 0x1000;
     }
-    process.vmas[process.vma_count] = Vma {
-        start: candidate,
-        end: candidate + pages,
-        writable,
-        executable,
-    };
-    process.vma_count += 1;
-    candidate as i64
 }
 
 pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {
