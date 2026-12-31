@@ -16,33 +16,40 @@ use crate::arch::madt;
 
 type Blk = VirtIOBlk<SegnisHal, PciTransport>;
 
-struct BlkCell(UnsafeCell<Option<Blk>>);
+struct BlkCell(UnsafeCell<[Option<Blk>; 2]>);
 
 unsafe impl Sync for BlkCell {}
 
-static BLK: BlkCell = BlkCell(UnsafeCell::new(None));
+static BLK: BlkCell = BlkCell(UnsafeCell::new([None, None]));
 static RSDP: AtomicUsize = AtomicUsize::new(0);
 static ECAM: AtomicU64 = AtomicU64::new(0);
 
 pub fn init(rsdp_address: usize) -> bool {
     RSDP.store(rsdp_address, Ordering::Relaxed);
-    let Some(transport) = scan(DeviceType::Block) else {
+    let disks = scan_all(DeviceType::Block);
+    if disks.is_empty() {
         return false;
-    };
-    let blk = match VirtIOBlk::<SegnisHal, PciTransport>::new(transport) {
-        Ok(blk) => blk,
-        Err(err) => {
-            log::error!("pci: blk init failed: {err:?}");
-            return false;
+    }
+    let count = disks.len().min(2);
+    for (index, transport) in disks.into_iter().take(count).enumerate() {
+        match VirtIOBlk::<SegnisHal, PciTransport>::new(transport) {
+            Ok(blk) => {
+                unsafe { (*BLK.0.get())[index] = Some(blk) };
+                info!("pci: virtio block disk {} ready", index);
+            }
+            Err(err) => {
+                log::error!("pci: disk {} init failed: {err:?}", index);
+            }
         }
-    };
-    unsafe { *BLK.0.get() = Some(blk) };
-    info!("pci: virtio block device ready");
-    true
+    }
+    unsafe { (*BLK.0.get())[0].is_some() }
 }
 
-pub fn scan(kind: DeviceType) -> Option<PciTransport> {
-    ecam_base()?;
+pub fn scan_all(kind: DeviceType) -> alloc::vec::Vec<PciTransport> {
+    let mut found = alloc::vec::Vec::new();
+    let Some(_ecam) = ecam_base() else {
+        return found;
+    };
     let cam: MmioCam<'static> =
         unsafe { MmioCam::new(crate::arch::mmio::ECAM_VIRT as *mut u8, Cam::Ecam) };
     let mut root = PciRoot::new(cam);
@@ -57,20 +64,20 @@ pub fn scan(kind: DeviceType) -> Option<PciTransport> {
             continue;
         }
         if !setup_bars(&mut root, function) {
-            return None;
+            continue;
         }
         let transport =
             match unsafe { PciTransport::new::<SegnisHal, MmioCam>(&mut root, function) } {
                 Ok(transport) => transport,
                 Err(err) => {
                     log::error!("pci: transport failed: {err:?}");
-                    return None;
+                    continue;
                 }
             };
         info!("pci: virtio device {:?} {} ready", kind, function);
-        return Some(transport);
+        found.push(transport);
     }
-    None
+    found
 }
 
 fn ecam_base() -> Option<u64> {
@@ -132,9 +139,13 @@ fn setup_bars(root: &mut PciRoot<MmioCam<'static>>, function: DeviceFunction) ->
     true
 }
 
-pub fn write_sector(lba: u64, buf: &[u8]) -> bool {
+pub fn disk_count() -> usize {
+    unsafe { (*BLK.0.get()).iter().filter(|slot| slot.is_some()).count() }
+}
+
+pub fn write_sector(disk: usize, lba: u64, buf: &[u8]) -> bool {
     unsafe {
-        let slot = &mut *BLK.0.get();
+        let slot = &mut (*BLK.0.get())[disk];
         let Some(blk) = slot.as_mut() else {
             return false;
         };
@@ -148,9 +159,9 @@ pub fn write_sector(lba: u64, buf: &[u8]) -> bool {
     }
 }
 
-pub fn read_sector(lba: u64, buf: &mut [u8]) -> bool {
+pub fn read_sector(disk: usize, lba: u64, buf: &mut [u8]) -> bool {
     unsafe {
-        let slot = &mut *BLK.0.get();
+        let slot = &mut (*BLK.0.get())[disk];
         let Some(blk) = slot.as_mut() else {
             return false;
         };

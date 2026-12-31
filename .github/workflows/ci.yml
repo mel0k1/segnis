@@ -26,25 +26,29 @@ jobs:
       - name: install host tools
         run: |
           for attempt in 1 2 3; do
-            timeout 300 sudo apt-get update && timeout 300 sudo apt-get install -y --no-install-recommends xorriso qemu-system-x86 dosfstools mtools && break
+            timeout 300 sudo apt-get update && timeout 300 sudo apt-get install -y --no-install-recommends xorriso qemu-system-x86 dosfstools mtools e2fsprogs && break
             echo "apt attempt $attempt failed, retrying"
             sleep 10
           done
           command -v xorriso >/dev/null || { echo "xorriso missing"; exit 1; }
           command -v qemu-system-x86_64 >/dev/null || { echo "qemu missing"; exit 1; }
-      - name: build fat disk image
+      - name: build disk images
         run: |
           truncate -s 8M disk.img
           mkfs.vfat -F 32 disk.img
           printf "hello from fat disk\n" > DISK.TXT
           mcopy -i disk.img DISK.TXT ::/DISK.TXT
+          truncate -s 8M ext4.img
+          mkfs.ext4 -F ext4.img
+          printf "hello from ext4\n" > EXT4.TXT
+          debugfs -w -R "write EXT4.TXT TEST.TXT" ext4.img
       - run: make iso
       - name: smoke test
         run: |
           cat > run_smoke.sh <<'EOF'
           #!/bin/bash
           set +e
-          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -netdev user,id=net0,hostfwd=tcp::12345-:12345,hostfwd=udp::12346-:12346,hostfwd=udp::12348-:12348 -device virtio-net-pci,netdev=net0 -cdrom segnis.iso &
+          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -drive file=ext4.img,format=raw,if=virtio -netdev user,id=net0,hostfwd=tcp::12345-:12345,hostfwd=udp::12346-:12346,hostfwd=udp::12348-:12348 -device virtio-net-pci,netdev=net0 -cdrom segnis.iso &
           qemu_pid=$!
           python3 net_test.py
           test_result=$?
@@ -82,6 +86,8 @@ jobs:
           grep -q "sock send ok" serial.log || { echo "sock send marker missing"; exit 1; }
           grep -q "sock recv ok" serial.log || { echo "sock recv marker missing"; exit 1; }
           grep -q "fat write ok" serial.log || { echo "fat write marker missing"; exit 1; }
+          grep -q "ext4 read ok" serial.log || { echo "ext4 marker missing"; exit 1; }
+          grep -q "hello from ext4" serial.log || { echo "ext4 content missing"; exit 1; }
           mtype -i disk.img ::/OUT.TXT | grep -q "written by user" || { echo "fat rw verify failed"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4

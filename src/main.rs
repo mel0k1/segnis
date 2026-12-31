@@ -160,10 +160,16 @@ extern "C" fn _start() -> ! {
     }
     info!("tasks spawned");
 
-    if arch::pci::init(rsdp_address()) && fs::fat::init() {
+    arch::pci::init(rsdp_address());
+    if fs::fat::init() {
         info!("fat32 volume ok");
     } else {
         error!("fat32 volume missing");
+    }
+    if fs::ext4::mount() {
+        info!("ext4 volume ok");
+    } else {
+        error!("no ext4 volume");
     }
     if net::init() {
         task::spawn(net::worker);

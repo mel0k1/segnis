@@ -115,6 +115,35 @@ _start:
     mov $14, %rdx
     syscall
 
+    lea extpath(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_ext
+    mov %rax, %rbx
+    xor %rax, %rax
+    lea buf(%rip), %rsi
+    mov $128, %rdx
+    mov %rbx, %rdi
+    syscall
+    cmp $0, %rax
+    jle fail_ext
+    mov %rax, %rdx
+    mov $1, %rax
+    mov $1, %rdi
+    lea buf(%rip), %rsi
+    syscall
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_ext
+    mov $1, %rax
+    mov $1, %rdi
+    lea ext_read_ok(%rip), %rsi
+    mov $13, %rdx
+    syscall
+
     xor %rax, %rax
     lea buf(%rip), %rsi
     mov $64, %rdx
@@ -281,6 +310,16 @@ fail_fatwrite:
     mov $11, %rdi
     syscall
 
+fail_ext:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_ext(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $12, %rdi
+    syscall
+
 fail_sock:
     mov $1, %rax
     mov $1, %rdi
@@ -434,6 +473,12 @@ sockmsg:
 .equ sockmsglen, . - sockmsg
 outpath:
     .asciz "/fat/OUT.TXT"
+extpath:
+    .asciz "/ext4/TEST.TXT"
+ext_read_ok:
+    .ascii "ext4 read ok\n"
+bad_ext:
+    .ascii "bad ext4\n"
 fatpayload:
     .ascii "written by user\n"
 fat_write_ok:

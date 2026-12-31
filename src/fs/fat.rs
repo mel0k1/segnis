@@ -37,7 +37,7 @@ pub struct File {
 
 pub fn init() -> bool {
     let mut mbr = [0u8; SECTOR];
-    if !pci::read_sector(0, &mut mbr) || mbr[510] != 0x55 || mbr[511] != 0xAA {
+    if !pci::read_sector(0, 0, &mut mbr) || mbr[510] != 0x55 || mbr[511] != 0xAA {
         return false;
     }
     let mut part_lba = 0u64;
@@ -50,7 +50,7 @@ pub fn init() -> bool {
         }
     }
     let mut bpb = [0u8; SECTOR];
-    if part_lba == 0 && !pci::read_sector(0, &mut bpb) {
+    if part_lba == 0 && !pci::read_sector(0, 0, &mut bpb) {
         return false;
     }
     if part_lba == 0
@@ -61,7 +61,7 @@ pub fn init() -> bool {
     {
         return false;
     }
-    if part_lba != 0 && !pci::read_sector(part_lba, &mut bpb) {
+    if part_lba != 0 && !pci::read_sector(0, part_lba, &mut bpb) {
         return false;
     }
     if u16::from_le_bytes([bpb[11], bpb[12]]) as usize != SECTOR {
@@ -83,7 +83,7 @@ fn next_cluster(cluster: u32) -> u32 {
     let mut sector = [0u8; SECTOR];
     let index = cluster as u64 * 4;
     let lba = geo.fat_lba + index / SECTOR as u64;
-    if !pci::read_sector(lba, &mut sector) {
+    if !pci::read_sector(0, lba, &mut sector) {
         return 0;
     }
     let offset = (index % SECTOR as u64) as usize;
@@ -108,7 +108,7 @@ pub fn lookup(name: &str) -> Option<File> {
         let lba = cluster_lba(cluster);
         for sector_index in 0..sectors {
             let mut sector = [0u8; SECTOR];
-            if !pci::read_sector(lba + sector_index as u64, &mut sector) {
+            if !pci::read_sector(0, lba + sector_index as u64, &mut sector) {
                 return None;
             }
             for slot in 0..SECTOR / 32 {
@@ -256,7 +256,7 @@ pub fn read(file: &File, offset: usize, buf: &mut [u8]) -> usize {
                 let within = within_cluster % SECTOR;
                 let count = (SECTOR - within).min(hi - position);
                 let mut sector = [0u8; SECTOR];
-                if !pci::read_sector(lba + sector_index as u64, &mut sector) {
+                if !pci::read_sector(0, lba + sector_index as u64, &mut sector) {
                     return copied;
                 }
                 buf[copied..copied + count].copy_from_slice(&sector[within..within + count]);
@@ -275,7 +275,7 @@ fn write_fat_entry(cluster: u32, value: u32) -> bool {
     let mut sector = [0u8; SECTOR];
     let index = cluster as u64 * 4;
     let lba = geo.fat_lba + index / SECTOR as u64;
-    if !pci::read_sector(lba, &mut sector) {
+    if !pci::read_sector(0, lba, &mut sector) {
         return false;
     }
     let offset = (index % SECTOR as u64) as usize;
@@ -287,7 +287,7 @@ fn write_fat_entry(cluster: u32, value: u32) -> bool {
     ]);
     let updated = (current & 0xF000_0000) | (value & 0x0FFF_FFFF);
     sector[offset..offset + 4].copy_from_slice(&updated.to_le_bytes());
-    pci::write_sector(lba, &sector)
+    pci::write_sector(0, lba, &sector)
 }
 
 fn find_free_cluster() -> Option<u32> {
@@ -298,7 +298,7 @@ fn find_free_cluster() -> Option<u32> {
     loop {
         let index = cluster as u64 * 4;
         let lba = geo.fat_lba + index / SECTOR as u64;
-        if !pci::read_sector(lba, &mut sector) {
+        if !pci::read_sector(0, lba, &mut sector) {
             return None;
         }
         let base = ((index % SECTOR as u64) as usize) / 4;
@@ -330,11 +330,11 @@ fn extend_chain(last: u32) -> Option<u32> {
 
 fn rmw_sector(lba: u64, apply: impl FnOnce(&mut [u8])) -> bool {
     let mut sector = [0u8; SECTOR];
-    if !pci::read_sector(lba, &mut sector) {
+    if !pci::read_sector(0, lba, &mut sector) {
         return false;
     }
     apply(&mut sector);
-    pci::write_sector(lba, &sector)
+    pci::write_sector(0, lba, &sector)
 }
 
 pub fn create(short_name: &str) -> Option<File> {
@@ -349,7 +349,7 @@ pub fn create(short_name: &str) -> Option<File> {
         let lba = cluster_lba(cluster);
         for sector_index in 0..sectors {
             let mut sector = [0u8; SECTOR];
-            if !pci::read_sector(lba + sector_index as u64, &mut sector) {
+            if !pci::read_sector(0, lba + sector_index as u64, &mut sector) {
                 return None;
             }
             for slot in 0..SECTOR / DIR_ENTRY_SIZE {
@@ -360,7 +360,7 @@ pub fn create(short_name: &str) -> Option<File> {
                 if !build_short_entry(&mut sector[slot * DIR_ENTRY_SIZE..], short_name) {
                     return None;
                 }
-                if !pci::write_sector(lba + sector_index as u64, &sector) {
+                if !pci::write_sector(0, lba + sector_index as u64, &sector) {
                     return None;
                 }
                 return Some(File {
@@ -450,7 +450,7 @@ pub fn write(file: &mut File, offset: usize, buf: &[u8]) -> usize {
         if written == want {
             break;
         }
-        if current < 2 || current >= CHAIN_END {
+        if !(2..CHAIN_END).contains(&current) {
             break;
         }
         let cluster_end = cluster_start + cluster_bytes;

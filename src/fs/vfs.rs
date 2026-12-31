@@ -1,6 +1,7 @@
+use alloc::string::String;
 use smoltcp::iface::SocketHandle;
 
-use crate::fs::{fat, initfs};
+use crate::fs::{ext4, fat, initfs};
 
 #[derive(Clone)]
 pub enum FileSource {
@@ -13,6 +14,7 @@ pub enum FileSource {
     },
     Tty,
     Udp(SocketHandle),
+    Ext4(String),
 }
 
 pub fn open(path: &str, create: bool) -> Option<FileSource> {
@@ -38,6 +40,12 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
             });
         }
         None
+    } else if let Some(rest) = path.strip_prefix("ext4/") {
+        if ext4::exists(rest) {
+            Some(FileSource::Ext4(ext4::store_path(rest)))
+        } else {
+            None
+        }
     } else if path == "dev/tty" {
         Some(FileSource::Tty)
     } else {
@@ -64,6 +72,7 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> usize {
         }
         FileSource::Tty => crate::tty::read(buf),
         FileSource::Udp(_) => 0,
+        FileSource::Ext4(path) => ext4::read(path, offset as u64, buf),
     }
 }
 

@@ -49,7 +49,7 @@ pub struct NetState {
 }
 
 pub fn init() -> bool {
-    let Some(transport) = pci::scan(DeviceType::Network) else {
+    let Some(transport) = pci::scan_all(DeviceType::Network).into_iter().next() else {
         return false;
     };
     let net = match Net::new(transport, BUF_LEN) {
