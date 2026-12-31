@@ -40,7 +40,7 @@ jobs:
           printf "hello from fat disk\n" > DISK.TXT
           mcopy -i disk.img DISK.TXT ::/DISK.TXT
           truncate -s 8M ext4.img
-          mkfs.ext4 -F -b 1024 -I 128 -O ^metadata_csum,^64bit,^dir_index,^resize_inode,^orphan_file ext4.img
+          mkfs.ext4 -F -b 1024 -I 128 -O ^metadata_csum,^64bit,^dir_index,^resize_inode ext4.img
           printf "hello from ext4\n" > EXT4.TXT
           debugfs -w -R "write EXT4.TXT TEST.TXT" ext4.img
       - run: make iso
@@ -84,6 +84,8 @@ jobs:
           grep -q "groups ok" serial.log || { echo "groups marker missing"; exit 1; }
           grep -q "pipe payload ok" serial.log || { echo "pipe payload marker missing"; exit 1; }
           grep -q "pipe ok" serial.log || { echo "pipe marker missing"; exit 1; }
+          grep -q "sendfile ok" serial.log || { echo "sendfile marker missing"; exit 1; }
+          grep -q "orphan file ok" serial.log || { echo "orphan marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }

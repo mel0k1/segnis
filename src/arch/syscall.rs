@@ -131,6 +131,7 @@ extern "C" fn sys_dispatch(
         22 => sys_pipe(a1),
         32 => sys_dup(a1),
         33 => sys_dup2(a1, a2),
+        40 => sys_sendfile(a1, a2, a3, a4),
         109 => sys_setpgid(a1 as i64, a2 as i64),
         113 => sys_setsid(),
         132 => sys_getpgid(a1 as i64),
@@ -487,6 +488,51 @@ fn sys_dup2(fd: u64, new_fd: u64) -> i64 {
         Some(new_fd) => new_fd as i64,
         None => -9,
     }
+}
+
+fn sys_sendfile(out_fd: u64, in_fd: u64, offset_ptr: u64, count: u64) -> i64 {
+    if count == 0 {
+        return 0;
+    }
+    let count = count.min(1 << 20) as usize;
+    let me = current_process();
+    let Some(in_source) = process::fd_source(me, in_fd) else {
+        return -9;
+    };
+    let mut out_source = match process::fd_source(me, out_fd) {
+        Some(source) => source,
+        None => return -9,
+    };
+    let mut offset: u64 = if offset_ptr != 0 {
+        if !user_range(offset_ptr, 8) {
+            return EFAULT;
+        }
+        unsafe { (offset_ptr as *const u64).read_volatile() }
+    } else {
+        match process::fd_offset(me, in_fd) {
+            Some(offset) => offset,
+            None => return -9,
+        }
+    };
+    let mut chunk = [0u8; 512];
+    let mut transferred: i64 = 0;
+    while transferred < count as i64 {
+        let want = ((count as u64 - transferred as u64) as usize).min(512);
+        let read_count = crate::fs::vfs::read(&in_source, offset as usize, &mut chunk[..want]);
+        if read_count <= 0 {
+            break;
+        }
+        let write_count = crate::fs::vfs::write(&mut out_source, 0, &chunk[..read_count as usize]);
+        if write_count != read_count as usize {
+            break;
+        }
+        offset += read_count as u64;
+        transferred += read_count;
+    }
+    if offset_ptr != 0 && user_range(offset_ptr, 8) {
+        unsafe { (offset_ptr as *mut u64).write_volatile(offset) };
+    }
+    transferred
 }
 
 fn sys_setpgid(pid: i64, pgid: i64) -> i64 {

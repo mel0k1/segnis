@@ -481,6 +481,24 @@ pub fn dup2_fd(handle: usize, fd: u64, new_fd: u64) -> Option<u64> {
     Some(new_fd)
 }
 
+pub fn fd_source(handle: usize, fd: u64) -> Option<vfs::FileSource> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    process
+        .fds
+        .get(fd as usize)?
+        .as_ref()
+        .map(|file| file.source.clone())
+}
+
+pub fn fd_offset(handle: usize, fd: u64) -> Option<u64> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    process
+        .fds
+        .get(fd as usize)?
+        .as_ref()
+        .map(|file| file.offset as u64)
+}
+
 pub fn open_udp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;

@@ -32,7 +32,6 @@ pub fn read(id: usize, buf: &mut [u8]) -> i64 {
     };
     if pipe.buffer.is_empty() {
         let result = if pipe.writer_open { EAGAIN } else { 0 };
-        log::debug!("pipe read id {} empty -> {}", id, result);
         return result;
     }
     let mut count = 0usize;
@@ -42,13 +41,6 @@ pub fn read(id: usize, buf: &mut [u8]) -> i64 {
         buf[count] = byte;
         count += 1;
     }
-    log::debug!(
-        "pipe read id {} empty {} writer {} -> {}",
-        id,
-        pipe.buffer.is_empty(),
-        pipe.writer_open,
-        count
-    );
     count as i64
 }
 

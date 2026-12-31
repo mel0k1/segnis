@@ -8,8 +8,7 @@ use log::info;
 use spin::Mutex;
 
 use crate::arch::pci;
-
-const SECTOR: usize = 512;
+use crate::fs::blockcache;
 
 #[derive(Debug)]
 struct ReadError;
@@ -32,17 +31,17 @@ impl Ext4Read for DiskReader {
         start_byte: u64,
         dst: &mut [u8],
     ) -> Result<(), Box<dyn core::error::Error + Send + Sync>> {
+        let mut block = [0u8; 1024];
         let mut position = start_byte;
         let mut offset = 0usize;
         while offset < dst.len() {
-            let mut sector = [0u8; SECTOR];
-            let lba = position / SECTOR as u64;
-            let within = (position % SECTOR as u64) as usize;
-            let count = (SECTOR - within).min(dst.len() - offset);
-            if !pci::read_sector(self.disk, lba, &mut sector) {
+            let index = (position / 1024) as u32;
+            let within = (position % 1024) as usize;
+            let count = (1024 - within).min(dst.len() - offset);
+            if !blockcache::read_block(self.disk, index, &mut block) {
                 return Err(Box::new(ReadError));
             }
-            dst[offset..offset + count].copy_from_slice(&sector[within..within + count]);
+            dst[offset..offset + count].copy_from_slice(&block[within..within + count]);
             offset += count;
             position += count as u64;
         }
@@ -97,6 +96,51 @@ pub fn mount() -> bool {
                     inode_table,
                     desc_block: first_data_block + 1,
                 });
+                let Some(geo) = GEO.lock().as_ref().cloned() else {
+                    continue;
+                };
+                let mut sb_high = [0u8; 512];
+                if pci::read_sector(disk, 3, &mut sb_high) {
+                    let orphan_ino = u32::from_le_bytes([
+                        sb_high[128],
+                        sb_high[129],
+                        sb_high[130],
+                        sb_high[131],
+                    ]);
+                    if orphan_ino != 0 {
+                        let mut inode = [0u8; 256];
+                        if inode_read(disk, &geo, orphan_ino, &mut inode) {
+                            let blocks = extent_data_blocks(&inode);
+                            let mut clean = true;
+                            for block in &blocks {
+                                let mut data = [0u8; BLOCK];
+                                if !read_block(disk, *block, &mut data) {
+                                    clean = false;
+                                    break;
+                                }
+                                let tail = u32::from_le_bytes([
+                                    data[1016], data[1017], data[1018], data[1019],
+                                ]);
+                                let body_clean = data[..1016].iter().all(|byte| *byte == 0)
+                                    && (tail == 0x0B10_CA04 || tail == 0)
+                                    && data[1020..1024].iter().all(|byte| *byte == 0);
+                                if !body_clean {
+                                    clean = false;
+                                    break;
+                                }
+                            }
+                            if clean {
+                                info!("orphan file ok ({} blocks)", blocks.len());
+                            } else {
+                                for block in &blocks {
+                                    write_block(disk, *block, &[0u8; BLOCK]);
+                                }
+                                blockcache::flush(disk);
+                                info!("orphan file cleared ({} blocks)", blocks.len());
+                            }
+                        }
+                    }
+                }
                 info!("ext4 volume mounted from disk {}", disk);
                 return true;
             }
@@ -181,29 +225,32 @@ struct Geometry {
 static GEO: Mutex<Option<Geometry>> = Mutex::new(None);
 
 const BLOCK: usize = 1024;
+const CRC32C_POLY: u32 = 0x82F6_3B78;
+
+pub fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
+    crc = !crc;
+    for byte in data {
+        crc ^= *byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ CRC32C_POLY
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
 const ROOT_INO: u32 = 2;
 const JOURNAL_INO: u32 = 8;
 const EXTENTS_FL: u32 = 0x0008_0000;
 
 fn read_block(disk: usize, block: u32, out: &mut [u8; BLOCK]) -> bool {
-    let base = block as u64 * 2;
-    let mut first = [0u8; 512];
-    let mut second = [0u8; 512];
-    if !pci::read_sector(disk, base, &mut first) || !pci::read_sector(disk, base + 1, &mut second) {
-        return false;
-    }
-    out[..512].copy_from_slice(&first);
-    out[512..].copy_from_slice(&second);
-    true
+    blockcache::read_block(disk, block, out)
 }
 
 fn write_block(disk: usize, block: u32, buf: &[u8; BLOCK]) -> bool {
-    let base = block as u64 * 2;
-    let mut first = [0u8; 512];
-    let mut second = [0u8; 512];
-    first.copy_from_slice(&buf[..512]);
-    second.copy_from_slice(&buf[512..]);
-    pci::write_sector(disk, base, &first) && pci::write_sector(disk, base + 1, &second)
+    blockcache::write_block(disk, block, buf)
 }
 
 fn inode_read(disk: usize, geo: &Geometry, ino: u32, out: &mut [u8; 256]) -> bool {
@@ -272,6 +319,28 @@ fn first_extent_block(inode: &[u8; 256]) -> Option<(u32, u32)> {
     let start = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
     let len = u16::from_le_bytes([entry[4], entry[5]]) as u32;
     Some((start, len))
+}
+
+fn extent_data_blocks(inode: &[u8; 256]) -> Vec<u32> {
+    let magic = u16::from_le_bytes([inode[40], inode[41]]);
+    let entries = u16::from_le_bytes([inode[42], inode[43]]) as usize;
+    let depth = u16::from_le_bytes([inode[46], inode[47]]);
+    let mut blocks = Vec::new();
+    if magic != 0xF30A || depth != 0 {
+        return blocks;
+    }
+    for slot in 0..entries.min(6) {
+        let at = 52 + slot * 12;
+        let len = u16::from_le_bytes([inode[at + 4], inode[at + 5]]) as u64;
+        let hi = u16::from_le_bytes([inode[at + 6], inode[at + 7]]) as u64;
+        let lo = u32::from_le_bytes([inode[at + 8], inode[at + 9], inode[at + 10], inode[at + 11]])
+            as u64;
+        let start = (hi << 32) | lo;
+        for step in 0..len {
+            blocks.push((start + step) as u32);
+        }
+    }
+    blocks
 }
 
 fn extent_append(inode: &mut [u8; 256], logical: u32, start: u32, len: u32) -> bool {
@@ -347,16 +416,6 @@ fn dir_lookup(disk: usize, geo: &Geometry, name: &str) -> Option<u32> {
                 break;
             }
             let name_len = block[offset + 6] as usize;
-            if entry_ino != 0 {
-                log::debug!(
-                    "dir entry at {} ino {} len {} rec {} name {:?}",
-                    offset,
-                    entry_ino,
-                    name_len,
-                    rec_len,
-                    core::str::from_utf8(&block[offset + 8..offset + 8 + name_len.min(12)])
-                );
-            }
             if entry_ino != 0 && name_len == name.len() {
                 let candidate = &block[offset + 8..offset + 8 + name_len];
                 if candidate == name.as_bytes() {
@@ -375,12 +434,10 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
         return false;
     }
     let Some((start, _len)) = first_extent_block(&inode) else {
-        log::debug!("dir insert: no root extent");
         return false;
     };
     let mut block = [0u8; BLOCK];
     if !read_block(disk, start, &mut block) {
-        log::debug!("dir insert: read failed");
         return false;
     }
     let need = (8 + name.len()).div_ceil(4) * 4;
@@ -388,7 +445,6 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
     while offset + 8 <= BLOCK {
         let rec_len = u16::from_le_bytes([block[offset + 4], block[offset + 5]]) as usize;
         if rec_len == 0 || offset + rec_len > BLOCK {
-            log::debug!("dir insert: rec_len corrupt at {}", offset);
             return false;
         }
         let name_len = block[offset + 6] as usize;
@@ -402,22 +458,11 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
             block[tail + 6] = name.len() as u8;
             block[tail + 7] = 1;
             block[tail + 8..tail + 8 + name.len()].copy_from_slice(name.as_bytes());
-            let (first, second) = split_block(&block);
-            let ok = pci::write_sector(disk, (start) as u64 * 2, &first)
-                && pci::write_sector(disk, (start) as u64 * 2 + 1, &second);
-            return ok;
+            return write_block(disk, start, &block);
         }
         offset += rec_len;
     }
     false
-}
-
-fn split_block(block: &[u8; BLOCK]) -> ([u8; 512], [u8; 512]) {
-    let mut first = [0u8; 512];
-    let mut second = [0u8; 512];
-    first.copy_from_slice(&block[..512]);
-    second.copy_from_slice(&block[512..]);
-    (first, second)
 }
 
 pub fn exists_disk(path: &str) -> bool {
@@ -456,6 +501,8 @@ pub fn native_create(path: &str) -> bool {
             log::debug!("native create failed");
             return false;
         }
+        sb_free_inodes(geo.disk, 1);
+        blockcache::flush(geo.disk);
         remount();
         true
     })
@@ -472,15 +519,28 @@ pub fn remount() {
     }
 }
 
-fn sb_free_blocks(disk: usize, delta: u32) -> bool {
-    let mut sector = [0u8; 512];
-    if !pci::read_sector(disk, 2, &mut sector) {
+fn sb_counter(disk: usize, offset: usize, delta: u32) -> bool {
+    let mut block = [0u8; BLOCK];
+    if !blockcache::read_block(disk, 1, &mut block) {
         return false;
     }
-    let count = u32::from_le_bytes([sector[12], sector[13], sector[14], sector[15]]);
+    let count = u32::from_le_bytes([
+        block[offset],
+        block[offset + 1],
+        block[offset + 2],
+        block[offset + 3],
+    ]);
     let count = count.saturating_sub(delta);
-    sector[12..16].copy_from_slice(&count.to_le_bytes());
-    pci::write_sector(disk, 2, &sector)
+    block[offset..offset + 4].copy_from_slice(&count.to_le_bytes());
+    blockcache::write_block(disk, 1, &block)
+}
+
+fn sb_free_blocks(disk: usize, delta: u32) -> bool {
+    sb_counter(disk, 12, delta)
+}
+
+fn sb_free_inodes(disk: usize, delta: u32) -> bool {
+    sb_counter(disk, 16, delta)
 }
 
 fn journal_sb_block(disk: usize, geo: &Geometry) -> Option<u32> {
@@ -586,6 +646,11 @@ fn journal_commit(disk: usize, geo: &Geometry, blocks: &[(u32, [u8; BLOCK])]) ->
     commit[0..4].copy_from_slice(&0xC03B_3998u32.to_be_bytes());
     set_be32(&mut commit, 4, 2);
     set_be32(&mut commit, 8, sequence);
+    let mut crc = crc32c_update(0, &descriptor);
+    for (_target, data) in blocks {
+        crc = crc32c_update(crc, data);
+    }
+    set_be32(&mut commit, 12, crc);
     if !write_block(disk, commit_block, &commit) {
         return false;
     }
@@ -604,6 +669,13 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
         return 0;
     };
     let disk = geo.disk;
+    log::debug!(
+        "native write {} off {} len {} disk {}",
+        path,
+        offset,
+        buf.len(),
+        disk
+    );
     let Some(ino) = dir_lookup(disk, &geo, path) else {
         return 0;
     };
@@ -685,6 +757,7 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
     if !journal_commit(disk, &geo, &modified) {
         return 0;
     }
+    blockcache::flush(geo.disk);
     remount();
     written
 }

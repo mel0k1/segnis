@@ -20,7 +20,6 @@ pub enum FileSource {
 }
 
 pub fn open(path: &str, create: bool) -> Option<FileSource> {
-    log::debug!("vfs open {} create {}", path, create);
     let path = path.strip_prefix('/')?;
     if let Some(rest) = path.strip_prefix("initfs/") {
         initfs::lookup(rest).map(FileSource::Initfs)

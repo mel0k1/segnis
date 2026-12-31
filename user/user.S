@@ -425,6 +425,32 @@ parent_path:
     mov $8, %rdx
     syscall
 
+    lea msgpath(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_sendfile
+    mov %rax, %rbx
+    mov %rbx, %rsi
+    mov $1, %rdi
+    lea sendoff(%rip), %rdx
+    mov $64, %r10
+    mov $40, %rax
+    syscall
+    cmp $38, %rax
+    jne fail_sendfile
+    mov sendoff(%rip), %rcx
+    cmp $38, %rcx
+    jne fail_sendfile
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea sendfile_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+
     mov $57, %rax
     syscall
     cmp $0, %rax
@@ -537,6 +563,16 @@ pipe_child:
     syscall
     mov $60, %rax
     mov $10, %rdi
+    syscall
+
+fail_sendfile:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_sendfile(%rip), %rsi
+    mov $13, %rdx
+    syscall
+    mov $60, %rax
+    mov $19, %rdi
     syscall
 
 fail_groups:
@@ -867,6 +903,14 @@ extnew:
     .asciz "/ext4/NEW.TXT"
 extpayload:
     .ascii "written to ext4\n"
+msgpath:
+    .asciz "/initfs/message.txt"
+sendoff:
+    .skip 8
+sendfile_ok:
+    .ascii "sendfile ok\n"
+bad_sendfile:
+    .ascii "bad sendfile\n"
 ck_v1:
     .ascii "v1\n"
 ck_v2:
