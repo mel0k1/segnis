@@ -1,3 +1,5 @@
+use smoltcp::iface::SocketHandle;
+
 use crate::fs::{fat, initfs};
 
 #[derive(Clone)]
@@ -5,6 +7,7 @@ pub enum FileSource {
     Initfs(usize),
     Fat { cluster: u32, size: u32 },
     Tty,
+    Udp(SocketHandle),
 }
 
 pub fn open(path: &str) -> Option<FileSource> {
@@ -34,6 +37,13 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> usize {
             fat::read(&file, offset, buf)
         }
         FileSource::Tty => crate::tty::read(buf),
+        FileSource::Udp(_) => 0,
+    }
+}
+
+pub fn close(source: &FileSource) {
+    if let FileSource::Udp(handle) = source {
+        crate::net::remove_socket(*handle);
     }
 }
 

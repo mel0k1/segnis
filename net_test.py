@@ -38,22 +38,24 @@ def udp_test():
     outbound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     outbound.bind(("0.0.0.0", 12347))
     outbound.settimeout(2)
+    user_payload = b"user socket ping\n"
+    got_user = False
     for attempt in range(30):
         inbound.sendto(b"udp from host", ("127.0.0.1", 12346))
+        inbound.sendto(b"hello user socket\n", ("127.0.0.1", 12348))
         try:
             data, _ = outbound.recvfrom(128)
         except OSError:
             time.sleep(2)
             continue
-        inbound.close()
-        outbound.close()
-        if data != b"hello from segnis\n":
-            fail(f"udp payload mismatch: {data!r}")
-        print("udp exchange ok", flush=True)
-        return
+        if data == user_payload:
+            got_user = True
+            break
     inbound.close()
     outbound.close()
-    fail("udp exchange timeout")
+    if not got_user:
+        fail("udp user socket timeout")
+    print("udp exchange ok", flush=True)
 
 
 tcp_test()

@@ -248,6 +248,27 @@ pub fn open(handle: usize, name: &str) -> Option<u64> {
     Some(slot as u64)
 }
 
+pub fn open_udp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(OpenFile {
+        source: vfs::FileSource::Udp(socket),
+        offset: 0,
+    });
+    Some(slot as u64)
+}
+
+pub fn udp_handle(handle: usize, fd: u64) -> Option<smoltcp::iface::SocketHandle> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    match process.fds.get(fd as usize)? {
+        Some(file) => match file.source {
+            vfs::FileSource::Udp(socket) => Some(socket),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
 pub fn write(handle: usize, fd: u64, buf: &[u8]) -> i64 {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let Some(slot) = process.fds.get_mut(fd as usize) else {
@@ -280,7 +301,8 @@ pub fn close(handle: usize, fd: u64) -> i64 {
     if slot.is_none() {
         return EBADF;
     }
-    *slot = None;
+    let file = slot.take().expect("open fd");
+    crate::fs::vfs::close(&file.source);
     0_i64
 }
 

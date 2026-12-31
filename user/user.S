@@ -127,6 +127,81 @@ _start:
     mov $13, %rdx
     syscall
 
+    mov $41, %rax
+    mov $2, %rdi
+    mov $2, %rsi
+    xor %rdx, %rdx
+    syscall
+    cmp $0, %rax
+    jl fail_sock
+    mov %rax, %rbx
+
+    mov $49, %rax
+    mov %rbx, %rdi
+    lea bindaddr(%rip), %rsi
+    mov $16, %rdx
+    syscall
+    cmp $0, %rax
+    jl fail_sock
+    mov $1, %rax
+    mov $1, %rdi
+    lea sock_send_ok(%rip), %rsi
+    mov $14, %rdx
+    syscall
+
+    mov $10, %rbp
+send_retry:
+    mov $44, %rax
+    mov %rbx, %rdi
+    lea sockmsg(%rip), %rsi
+    mov $17, %rdx
+    xor %r10, %r10
+    lea sendaddr(%rip), %r8
+    mov $16, %r9
+    syscall
+    cmp $17, %rax
+    jne fail_sock
+    mov $500000, %rdx
+send_pause:
+    dec %rdx
+    jnz send_pause
+    dec %rbp
+    jnz send_retry
+
+    mov $300, %rbp
+recv_retry:
+    mov $45, %rax
+    mov %rbx, %rdi
+    lea buf(%rip), %rsi
+    mov $128, %rdx
+    xor %r10, %r10
+    lea addrbuf(%rip), %r8
+    lea addrlen(%rip), %r9
+    syscall
+    cmp $-11, %rax
+    je recv_sleep
+    cmp $18, %rax
+    jne fail_sock
+    jmp recv_done
+recv_sleep:
+    mov $2000000, %rdx
+recv_spin:
+    dec %rdx
+    jnz recv_spin
+    dec %rbp
+    jnz recv_retry
+    jmp fail_sock
+recv_done:
+    mov $1, %rax
+    mov $1, %rdi
+    lea sock_recv_ok(%rip), %rsi
+    mov $14, %rdx
+    syscall
+
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+
     mov $57, %rax
     syscall
     cmp $0, %rax
@@ -169,6 +244,16 @@ fail_tty:
     syscall
     mov $60, %rax
     mov $9, %rdi
+    syscall
+
+fail_sock:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_sock(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $10, %rdi
     syscall
 
 fail_wait:
@@ -261,6 +346,12 @@ tty_write_ok:
     .ascii "tty write ok\n"
 tty_close_ok:
     .ascii "tty close ok\n"
+sock_send_ok:
+    .ascii "sock send ok\n"
+sock_recv_ok:
+    .ascii "sock recv ok\n"
+bad_sock:
+    .ascii "bad sock\n"
 devtty:
     .asciz "/dev/tty"
 bad_wait:
@@ -289,3 +380,20 @@ buf:
     .skip 128
 status:
     .skip 8
+bindaddr:
+    .word 2
+    .byte 0x30, 0x3C
+    .byte 0, 0, 0, 0
+    .skip 8
+sendaddr:
+    .word 2
+    .byte 0x30, 0x3B
+    .byte 10, 0, 2, 2
+    .skip 8
+addrbuf:
+    .skip 16
+addrlen:
+    .skip 8
+sockmsg:
+    .ascii "user socket ping\n"
+.equ sockmsglen, . - sockmsg

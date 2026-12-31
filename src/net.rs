@@ -5,12 +5,14 @@ use alloc::boxed::Box;
 use alloc::vec;
 use log::info;
 use managed::ManagedSlice;
-use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket as TcpSocket, State};
-use smoltcp::socket::udp::{PacketBuffer, PacketMetadata, Socket as UdpSocket};
+pub use smoltcp::socket::udp::Socket as UdpSocket;
+use smoltcp::socket::udp::{PacketBuffer, PacketMetadata};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address};
+use spin::Mutex;
 use virtio_drivers::device::net::{TxBuffer, VirtIONet};
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::pci::PciTransport;
@@ -33,9 +35,18 @@ struct NetCell(UnsafeCell<Option<Net>>);
 unsafe impl Sync for NetCell {}
 
 static DEVICE: NetCell = NetCell(UnsafeCell::new(None));
+pub static NET: Mutex<Option<NetState>> = Mutex::new(None);
 static TCP_EXCHANGED: AtomicBool = AtomicBool::new(false);
 static UDP_EXCHANGED: AtomicBool = AtomicBool::new(false);
 static ANNOUNCED: AtomicBool = AtomicBool::new(false);
+
+pub struct NetState {
+    iface: Interface,
+    pub sockets: SocketSet<'static>,
+    tcp_handle: SocketHandle,
+    kernel_udp_handle: SocketHandle,
+    announce_handle: SocketHandle,
+}
 
 pub fn init() -> bool {
     let Some(transport) = pci::scan(DeviceType::Network) else {
@@ -50,6 +61,42 @@ pub fn init() -> bool {
     };
     let mac = net.mac_address();
     unsafe { *DEVICE.0.get() = Some(net) };
+    let mut iface = Interface::new(
+        Config::new(HardwareAddress::Ethernet(EthernetAddress(mac))),
+        &mut SmoltcpDev,
+        Instant::from_millis(0),
+    );
+    iface.update_ip_addrs(|addrs| {
+        addrs
+            .push(IpCidr::new(IpAddress::v4(10, 0, 2, 15), 24))
+            .expect("ip address");
+    });
+    iface
+        .routes_mut()
+        .add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2))
+        .expect("default route");
+    let mut sockets = SocketSet::new(vec![]);
+    let tcp_handle = sockets.add(TcpSocket::new(
+        ManagedSlice::Owned(vec![0u8; 4096]),
+        ManagedSlice::Owned(vec![0u8; 4096]),
+    ));
+    let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(TCP_PORT);
+    let kernel_udp_handle = sockets.add(new_udp_socket());
+    let _ = sockets
+        .get_mut::<UdpSocket>(kernel_udp_handle)
+        .bind(UDP_PORT);
+    let announce_handle = sockets.add(new_udp_socket());
+    let _ = sockets
+        .get_mut::<UdpSocket>(announce_handle)
+        .bind(ANNOUNCE_PORT);
+    *NET.lock() = Some(NetState {
+        iface,
+        sockets,
+        tcp_handle,
+        kernel_udp_handle,
+        announce_handle,
+    });
+    info!("net: state ready, tcp {TCP_PORT} udp {UDP_PORT}");
     info!(
         "net: virtio-net ready, mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
@@ -59,6 +106,25 @@ pub fn init() -> bool {
 
 pub fn present() -> bool {
     unsafe { (*DEVICE.0.get()).is_some() }
+}
+
+pub fn new_udp_socket() -> UdpSocket<'static> {
+    UdpSocket::new(
+        PacketBuffer::new(vec![PacketMetadata::EMPTY; 8], vec![0u8; 4096]),
+        PacketBuffer::new(vec![PacketMetadata::EMPTY; 8], vec![0u8; 4096]),
+    )
+}
+
+pub fn add_socket(socket: UdpSocket<'static>) -> SocketHandle {
+    let mut net = NET.lock();
+    let state = net.as_mut().expect("net state");
+    state.sockets.add(socket)
+}
+
+pub fn remove_socket(handle: SocketHandle) {
+    let mut net = NET.lock();
+    let state = net.as_mut().expect("net state");
+    state.sockets.remove(handle);
 }
 
 pub fn exchanged() -> bool {
@@ -138,73 +204,43 @@ impl TxToken for NetTxToken {
 }
 
 pub fn worker() -> ! {
-    let mac = loop {
-        let net = unsafe { &mut *DEVICE.0.get() };
-        if let Some(slot) = net.as_mut() {
-            break slot.mac_address();
-        }
-        unsafe { core::arch::asm!("hlt") };
-    };
-    let mut iface = Interface::new(
-        Config::new(HardwareAddress::Ethernet(EthernetAddress(mac))),
-        &mut SmoltcpDev,
-        Instant::from_millis(0),
-    );
-    iface.update_ip_addrs(|addrs| {
-        addrs
-            .push(IpCidr::new(IpAddress::v4(10, 0, 2, 15), 24))
-            .expect("ip address");
-    });
-    iface
-        .routes_mut()
-        .add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2))
-        .expect("default route");
-
-    let mut socket_storage = [SocketStorage::EMPTY; 4];
-    let mut sockets = SocketSet::new(&mut socket_storage[..]);
-
-    let tcp_handle = sockets.add(TcpSocket::new(
-        ManagedSlice::Owned(vec![0u8; 4096]),
-        ManagedSlice::Owned(vec![0u8; 4096]),
-    ));
-    let udp_handle = sockets.add(UdpSocket::new(
-        PacketBuffer::new(vec![PacketMetadata::EMPTY; 8], vec![0u8; 2048]),
-        PacketBuffer::new(vec![PacketMetadata::EMPTY; 8], vec![0u8; 2048]),
-    ));
-    sockets
-        .get_mut::<UdpSocket>(udp_handle)
-        .bind(UDP_PORT)
-        .expect("udp bind");
-    let _ = sockets.get_mut::<TcpSocket>(tcp_handle).listen(TCP_PORT);
-
     info!("net: worker up, tcp {TCP_PORT} udp {UDP_PORT}");
     let mut last_announce = 0u64;
     loop {
         let now = Instant::from_millis((time::ticks() as i64) * 10);
-        iface.poll(now, &mut SmoltcpDev, &mut sockets);
-        serve_tcp(&mut sockets, tcp_handle);
-        serve_udp(&mut sockets, udp_handle);
-        if time::ticks() - last_announce >= 20 {
-            let udp = sockets.get_mut::<UdpSocket>(udp_handle);
-            if udp.can_send()
-                && udp
-                    .send_slice(
-                        ANNOUNCE_PAYLOAD,
-                        IpEndpoint::new(IpAddress::v4(10, 0, 2, 2), ANNOUNCE_PORT),
-                    )
-                    .is_ok()
-            {
-                if !ANNOUNCED.swap(true, Ordering::Relaxed) {
-                    info!("udp announce ok");
+        {
+            let mut net = NET.lock();
+            let Some(state) = net.as_mut() else {
+                time::sleep_ticks(1);
+                continue;
+            };
+            state.iface.poll(now, &mut SmoltcpDev, &mut state.sockets);
+            serve_tcp(state);
+            serve_udp(state);
+            if time::ticks() - last_announce >= 20 {
+                let udp = state.sockets.get_mut::<UdpSocket>(state.announce_handle);
+                if udp.can_send()
+                    && udp
+                        .send_slice(
+                            ANNOUNCE_PAYLOAD,
+                            IpEndpoint::new(IpAddress::v4(10, 0, 2, 2), ANNOUNCE_PORT),
+                        )
+                        .is_ok()
+                {
+                    if !ANNOUNCED.swap(true, Ordering::Relaxed) {
+                        info!("udp announce ok");
+                    }
+                    last_announce = time::ticks();
                 }
-                last_announce = time::ticks();
             }
         }
         time::sleep_ticks(1);
     }
 }
 
-fn serve_tcp(sockets: &mut SocketSet<'_>, handle: SocketHandle) {
+fn serve_tcp(state: &mut NetState) {
+    let sockets = &mut state.sockets;
+    let handle = state.tcp_handle;
     let tcp = sockets.get_mut::<TcpSocket>(handle);
     match tcp.state() {
         State::Closed | State::CloseWait => {
@@ -230,8 +266,8 @@ fn serve_tcp(sockets: &mut SocketSet<'_>, handle: SocketHandle) {
     }
 }
 
-fn serve_udp(sockets: &mut SocketSet<'_>, handle: SocketHandle) {
-    let udp = sockets.get_mut::<UdpSocket>(handle);
+fn serve_udp(state: &mut NetState) {
+    let udp = state.sockets.get_mut::<UdpSocket>(state.kernel_udp_handle);
     if udp.can_recv()
         && let Ok((_data, _meta)) = udp.recv()
         && !UDP_EXCHANGED.swap(true, Ordering::Relaxed)

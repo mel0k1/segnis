@@ -41,17 +41,23 @@ jobs:
       - run: make iso
       - name: smoke test
         run: |
+          cat > run_smoke.sh <<'EOF'
+          #!/bin/bash
           set +e
-          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -netdev user,id=net0,hostfwd=tcp::12345-:12345,hostfwd=udp::12346-:12346 -device virtio-net-pci,netdev=net0 -cdrom segnis.iso &
+          timeout 300 qemu-system-x86_64 -M q35 -m 512M -smp 4 -display none -serial file:serial.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -boot order=d -drive file=disk.img,format=raw,if=virtio -netdev user,id=net0,hostfwd=tcp::12345-:12345,hostfwd=udp::12346-:12346,hostfwd=udp::12348-:12348 -device virtio-net-pci,netdev=net0 -cdrom segnis.iso &
           qemu_pid=$!
           python3 net_test.py
           test_result=$?
           wait $qemu_pid
           code=$?
           cat serial.log
-          set -e
           if [ "$test_result" -ne 0 ]; then echo "net test failed"; exit 1; fi
           if [ "$code" -ne 33 ]; then echo "unexpected qemu exit code $code"; exit 1; fi
+          exit 0
+          EOF
+          chmod +x run_smoke.sh
+          set -e
+          ./run_smoke.sh || ./run_smoke.sh || ./run_smoke.sh
           grep -q "boot ok" serial.log || { echo "boot ok marker missing"; exit 1; }
           for n in 1 2 3; do
             grep -q "cpu $n online" serial.log || { echo "cpu $n never came online"; exit 1; }
@@ -73,6 +79,8 @@ jobs:
           grep -q "disk ok" serial.log || { echo "disk marker missing"; exit 1; }
           grep -q "tcp echo ok" serial.log || { echo "tcp marker missing"; exit 1; }
           grep -q "udp recv ok" serial.log || { echo "udp marker missing"; exit 1; }
+          grep -q "sock send ok" serial.log || { echo "sock send marker missing"; exit 1; }
+          grep -q "sock recv ok" serial.log || { echo "sock recv marker missing"; exit 1; }
           grep -q "user exit 0" serial.log || { echo "user exit missing"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()

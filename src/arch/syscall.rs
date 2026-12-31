@@ -49,10 +49,12 @@ core::arch::global_asm!(
     "mov rcx, qword ptr [rsp + 80]",
     "mov r8, qword ptr [rsp + 88]",
     "mov r9, qword ptr [rsp + 48]",
-    "mov r10, qword ptr [rsp + 56]",
+    "mov r10, qword ptr [rsp + 64]",
+    "mov r11, qword ptr [rsp + 56]",
+    "push r11",
     "push r10",
     "call sys_dispatch",
-    "add rsp, 8",
+    "add rsp, 16",
     "mov qword ptr [rsp + 96], rax",
     "pop r15",
     "pop r14",
@@ -110,8 +112,8 @@ extern "C" fn sys_dispatch(
     a3: u64,
     _a4: u64,
     a5: u64,
+    a6: u64,
 ) -> i64 {
-    let _ = a5;
     match sysno {
         1 => sys_write(a1, a2, a3),
         2 => sys_open(a1),
@@ -119,11 +121,175 @@ extern "C" fn sys_dispatch(
         3 => sys_close(a1),
         12 => sys_brk(a1),
         39 => sys_getpid(),
+        41 => sys_socket(a1, a2),
+        44 => sys_sendto(a1, a2, a3, a5, a6),
+        45 => sys_recvfrom(a1, a2, a3, a5, a6),
+
+        49 => sys_bind(a1, a2, a3),
         57 => sys_fork(frame),
         60 => sys_exit(a1),
         61 => sys_wait4(a1 as i64, a2),
         _ => ENOSYS,
     }
+}
+
+const EBADF: i64 = -9;
+const EAFNOSUPPORT: i64 = -97;
+const EAGAIN: i64 = -11;
+
+fn user_range(buf: u64, count: u64) -> bool {
+    let Some(end) = buf.checked_add(count) else {
+        return false;
+    };
+    if count == 0 {
+        return (0x1000..=USER_SPACE_END).contains(&buf) || buf == 0;
+    }
+    (0x1000..=USER_SPACE_END).contains(&buf) && end <= USER_SPACE_END
+}
+
+fn parse_sockaddr(ptr: u64) -> Option<smoltcp::wire::IpEndpoint> {
+    if !user_range(ptr, 16) {
+        return None;
+    }
+    unsafe {
+        let family = (ptr as *const u16).read_unaligned();
+        if family != 2 {
+            return None;
+        }
+        let port = u16::from_be(((ptr + 2) as *const u16).read_unaligned());
+        let ip = [
+            ((ptr + 4) as *const u8).read(),
+            ((ptr + 5) as *const u8).read(),
+            ((ptr + 6) as *const u8).read(),
+            ((ptr + 7) as *const u8).read(),
+        ];
+        Some(smoltcp::wire::IpEndpoint::new(
+            smoltcp::wire::IpAddress::Ipv4(smoltcp::wire::Ipv4Address::from(ip)),
+            port,
+        ))
+    }
+}
+
+fn sys_socket(domain: u64, kind: u64) -> i64 {
+    if domain != 2 || kind != 2 {
+        return EAFNOSUPPORT;
+    }
+    let handle = crate::net::add_socket(crate::net::new_udp_socket());
+    match process::open_udp(current_process(), handle) {
+        Some(fd) => fd as i64,
+        None => {
+            crate::net::remove_socket(handle);
+            -24
+        }
+    }
+}
+
+fn sys_bind(fd: u64, addr: u64, len: u64) -> i64 {
+    if len < 8 {
+        return -22;
+    }
+    let Some(endpoint) = parse_sockaddr(addr) else {
+        return -14;
+    };
+    let listen = smoltcp::wire::IpListenEndpoint {
+        addr: if endpoint.addr
+            == smoltcp::wire::IpAddress::Ipv4(smoltcp::wire::Ipv4Address::UNSPECIFIED)
+        {
+            None
+        } else {
+            Some(endpoint.addr)
+        },
+        port: endpoint.port,
+    };
+    let Some(handle) = process::udp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let mut net = crate::net::NET.lock();
+    let state = net.as_mut().expect("net state");
+    match state
+        .sockets
+        .get_mut::<crate::net::UdpSocket>(handle)
+        .bind(listen)
+    {
+        Ok(()) => 0,
+        Err(_) => -22,
+    }
+}
+
+fn sys_sendto(fd: u64, buf: u64, count: u64, addr: u64, addrlen: u64) -> i64 {
+    if !user_range(buf, count) {
+        return EFAULT;
+    }
+    if addrlen < 8 {
+        return -22;
+    }
+    let Some(endpoint) = parse_sockaddr(addr) else {
+        return -14;
+    };
+    let Some(handle) = process::udp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
+    let mut net = crate::net::NET.lock();
+    let state = net.as_mut().expect("net state");
+    let udp = state.sockets.get_mut::<crate::net::UdpSocket>(handle);
+    if !udp.can_send() {
+        return EAGAIN;
+    }
+    match udp.send_slice(bytes, endpoint) {
+        Ok(()) => count as i64,
+        Err(_) => -11,
+    }
+}
+
+fn sys_recvfrom(fd: u64, buf: u64, count: u64, addr: u64, addrlen_ptr: u64) -> i64 {
+    if !user_range(buf, count) {
+        return EFAULT;
+    }
+    let Some(handle) = process::udp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let mut net = crate::net::NET.lock();
+    let state = net.as_mut().expect("net state");
+    let udp = state.sockets.get_mut::<crate::net::UdpSocket>(handle);
+    if !udp.can_recv() {
+        return EAGAIN;
+    }
+    let (data, meta) = match udp.recv() {
+        Ok(result) => result,
+        Err(_) => return EAGAIN,
+    };
+    let length = data.len().min(count as usize);
+    let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
+    bytes[..length].copy_from_slice(&data[..length]);
+    if addr != 0 && user_range(addr, 16) {
+        let ip = match meta.endpoint.addr {
+            smoltcp::wire::IpAddress::Ipv4(v4) => v4.octets(),
+        };
+        let record: [u8; 16] = [
+            2,
+            0,
+            (meta.endpoint.port >> 8) as u8,
+            (meta.endpoint.port & 0xff) as u8,
+            ip[0],
+            ip[1],
+            ip[2],
+            ip[3],
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        unsafe { (addr as *mut u8).copy_from_nonoverlapping(record.as_ptr(), 16) };
+        if addrlen_ptr != 0 && user_range(addrlen_ptr, 4) {
+            unsafe { (addrlen_ptr as *mut u32).write_volatile(16) };
+        }
+    }
+    length as i64
 }
 
 fn sys_getpid() -> i64 {
