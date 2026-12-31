@@ -172,7 +172,7 @@ pub fn read_sector(disk: usize, lba: u64, buf: &mut [u8]) -> bool {
                 false
             }
         };
-        if disk == 1 && lba >= 2660 && lba <= 2664 {
+        if disk == 1 && (2660..=2664).contains(&lba) {
             log::debug!(
                 "probe read disk {} lba {} ok {} first {:#x}",
                 disk,

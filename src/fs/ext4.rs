@@ -292,9 +292,7 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
         }
         bit += 1;
     }
-    let Some(bit) = found else {
-        return None;
-    };
+    let bit = found?;
     if !write_block(disk, bitmap, &block) {
         return None;
     }
@@ -361,7 +359,7 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
         log::debug!("dir insert: read failed");
         return false;
     }
-    let need = ((8 + name.len() + 3) / 4) * 4;
+    let need = (8 + name.len()).div_ceil(4) * 4;
     let mut offset = 0usize;
     while offset + 8 <= BLOCK {
         let rec_len = u16::from_le_bytes([block[offset + 4], block[offset + 5]]) as usize;
@@ -370,7 +368,7 @@ fn dir_insert(disk: usize, geo: &Geometry, name: &str, ino: u32) -> bool {
             return false;
         }
         let name_len = block[offset + 6] as usize;
-        let minimal = ((8 + name_len + 3) / 4) * 4;
+        let minimal = (8 + name_len).div_ceil(4) * 4;
         if rec_len - minimal >= need {
             block[offset + 4..offset + 6].copy_from_slice(&(minimal as u16).to_le_bytes());
             let tail = offset + minimal;
