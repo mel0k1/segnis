@@ -80,6 +80,10 @@ jobs:
           grep -q "exec ok" serial.log || { echo "exec marker missing"; exit 1; }
           grep -q "from-parent" serial.log || { echo "exec argv marker missing"; exit 1; }
           grep -q "wait exec ok" serial.log || { echo "wait exec marker missing"; exit 1; }
+          grep -q "pgid ok" serial.log || { echo "pgid marker missing"; exit 1; }
+          grep -q "groups ok" serial.log || { echo "groups marker missing"; exit 1; }
+          grep -q "pipe payload ok" serial.log || { echo "pipe payload marker missing"; exit 1; }
+          grep -q "pipe ok" serial.log || { echo "pipe marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }

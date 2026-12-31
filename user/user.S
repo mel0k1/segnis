@@ -405,6 +405,168 @@ parent_path:
     mov $57, %rax
     syscall
     cmp $0, %rax
+    je groups_child
+groups_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_groups
+    mov status(%rip), %rcx
+    cmp $0xA00, %rcx
+    jne fail_groups
+    xor %rdi, %rdi
+    mov $109, %rax
+    xor %rsi, %rsi
+    syscall
+    cmp $0, %rax
+    jl fail_groups
+    mov $39, %rax
+    syscall
+    mov %rax, %rbx
+    mov $132, %rax
+    xor %rdi, %rdi
+    syscall
+    cmp %rbx, %rax
+    jne fail_groups
+    mov $1, %rax
+    mov $1, %rdi
+    lea groups_ok(%rip), %rsi
+    mov $10, %rdx
+    syscall
+
+    mov $22, %rax
+    lea pipefds2(%rip), %rdi
+    syscall
+    cmp $0, %rax
+    jl fail_pipe
+    mov pipefds2(%rip), %eax
+    mov %rax, %r12
+    mov pipefds2+4(%rip), %eax
+    mov %rax, %r13
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je pipe_child
+pipe_parent:
+    mov $200, %rbp
+pipe_recv:
+    xor %rax, %rax
+    lea buf(%rip), %rsi
+    mov $128, %rdx
+    mov %r12, %rdi
+    syscall
+    cmp $-11, %rax
+    jne pipe_got
+pipe_spin:
+    mov $2000000, %rdx
+pipe_wait:
+    dec %rdx
+    jnz pipe_wait
+    dec %rbp
+    jnz pipe_recv
+    jmp fail_pipe
+pipe_got:
+    cmp $12, %rax
+    jne fail_pipe
+    lea buf(%rip), %rsi
+    lea pipepayload(%rip), %rdi
+    mov $12, %rcx
+pipe_verify:
+    mov (%rsi), %al
+    cmp (%rdi), %al
+    jne fail_pipe
+    inc %rsi
+    inc %rdi
+    dec %rcx
+    jnz pipe_verify
+    mov $1, %rax
+    mov $1, %rdi
+    lea pipe_payload_ok(%rip), %rsi
+    mov $17, %rdx
+    syscall
+    mov %r13, %rdi
+    mov $3, %rax
+    syscall
+    mov %r12, %rdi
+    mov $3, %rax
+    syscall
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    mov $1, %rax
+    mov $1, %rdi
+    lea pipe_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    jmp exec_start
+pipe_child:
+    mov $1, %rax
+    mov %r13, %rdi
+    lea pipepayload(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    mov %r13, %rdi
+    mov $3, %rax
+    syscall
+    mov $60, %rax
+    mov $10, %rdi
+    syscall
+
+fail_groups:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_groups(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $17, %rdi
+    syscall
+
+fail_pipe:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_pipe(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $18, %rdi
+    syscall
+
+groups_child:
+    mov $39, %rax
+    syscall
+    mov %rax, %rbx
+    mov $113, %rax
+    syscall
+    cmp %rbx, %rax
+    jl fail_groups
+    mov $147, %rax
+    xor %rdi, %rdi
+    syscall
+    cmp %rbx, %rax
+    jne fail_groups
+    mov $132, %rax
+    xor %rdi, %rdi
+    syscall
+    cmp %rbx, %rax
+    jne fail_groups
+    mov $1, %rax
+    mov $1, %rdi
+    lea pgid_ok(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $10, %rdi
+    syscall
+
+exec_start:
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
     je exec_child
 exec_parent:
     mov $61, %rax
@@ -684,6 +846,22 @@ extpayload:
     .ascii "written to ext4\n"
 execpath:
     .asciz "/initfs/HELLO.BIN"
+pipefds2:
+    .skip 8
+pipepayload:
+    .ascii "pipe message"
+pipe_ok:
+    .ascii "pipe ok\n"
+pipe_payload_ok:
+    .ascii "pipe payload ok\n"
+groups_ok:
+    .ascii "groups ok\n"
+pgid_ok:
+    .ascii "pgid ok\n"
+bad_groups:
+    .ascii "bad groups\n"
+bad_pipe:
+    .ascii "bad pipe\n"
 execarg1:
     .asciz "from-parent"
 execargv:

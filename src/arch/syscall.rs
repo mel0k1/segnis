@@ -128,6 +128,13 @@ extern "C" fn sys_dispatch(
         45 => sys_recvfrom(a1, a2, a3, a5, a6),
 
         49 => sys_bind(a1, a2, a3),
+        22 => sys_pipe(a1),
+        32 => sys_dup(a1),
+        33 => sys_dup2(a1, a2),
+        109 => sys_setpgid(a1 as i64, a2 as i64),
+        113 => sys_setsid(),
+        132 => sys_getpgid(a1 as i64),
+        147 => sys_getsid(a1 as i64),
         57 => sys_fork(frame),
         59 => sys_execve(frame, a1, a2, a3),
         60 => sys_exit(a1),
@@ -446,11 +453,56 @@ fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
             }
             return child_pid as i64;
         }
-        if !process::has_children(me) {
+        if !process::has_children(me, pid) {
             return -10;
         }
         crate::arch::time::sleep_ticks(1);
     }
+}
+
+fn sys_pipe(fds_ptr: u64) -> i64 {
+    if !user_range(fds_ptr, 8) {
+        return EFAULT;
+    }
+    let Some((read_fd, write_fd)) = process::pipefds(current_process(), crate::fs::pipe::create())
+    else {
+        return -24;
+    };
+    unsafe {
+        (fds_ptr as *mut u32).write_volatile(read_fd as u32);
+        ((fds_ptr + 4) as *mut u32).write_volatile(write_fd as u32);
+    }
+    0
+}
+
+fn sys_dup(fd: u64) -> i64 {
+    match process::dup_fd(current_process(), fd) {
+        Some(new_fd) => new_fd as i64,
+        None => -9,
+    }
+}
+
+fn sys_dup2(fd: u64, new_fd: u64) -> i64 {
+    match process::dup2_fd(current_process(), fd, new_fd) {
+        Some(new_fd) => new_fd as i64,
+        None => -9,
+    }
+}
+
+fn sys_setpgid(pid: i64, pgid: i64) -> i64 {
+    process::setpgid(current_process(), pid, pgid)
+}
+
+fn sys_getpgid(pid: i64) -> i64 {
+    process::getpgid(current_process(), pid)
+}
+
+fn sys_setsid() -> i64 {
+    process::setsid(current_process())
+}
+
+fn sys_getsid(pid: i64) -> i64 {
+    process::getsid(current_process(), pid)
 }
 
 fn sys_open(path: u64, flags: u64) -> i64 {

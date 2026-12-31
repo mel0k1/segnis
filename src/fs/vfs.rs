@@ -1,7 +1,7 @@
 use alloc::string::String;
 use smoltcp::iface::SocketHandle;
 
-use crate::fs::{ext4, fat, initfs};
+use crate::fs::{ext4, fat, initfs, pipe};
 
 #[derive(Clone)]
 pub enum FileSource {
@@ -15,6 +15,8 @@ pub enum FileSource {
     Tty,
     Udp(SocketHandle),
     Ext4(String),
+    PipeRead(usize),
+    PipeWrite(usize),
 }
 
 pub fn open(path: &str, create: bool) -> Option<FileSource> {
@@ -53,9 +55,9 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
     }
 }
 
-pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> usize {
+pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> i64 {
     match source {
-        FileSource::Initfs(index) => initfs::read(*index, offset, buf),
+        FileSource::Initfs(index) => initfs::read(*index, offset, buf) as i64,
         FileSource::Fat {
             cluster,
             size,
@@ -68,11 +70,13 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> usize {
                 dir_lba: *dir_lba,
                 dir_slot: *dir_slot,
             };
-            fat::read(&file, offset, buf)
+            fat::read(&file, offset, buf) as i64
         }
-        FileSource::Tty => crate::tty::read(buf),
+        FileSource::Tty => crate::tty::read(buf) as i64,
         FileSource::Udp(_) => 0,
-        FileSource::Ext4(path) => ext4::read(path, offset as u64, buf),
+        FileSource::Ext4(path) => ext4::read(path, offset as u64, buf) as i64,
+        FileSource::PipeRead(id) => pipe::read(*id, buf),
+        FileSource::PipeWrite(_) => 0,
     }
 }
 
@@ -101,12 +105,20 @@ pub fn write(source: &mut FileSource, offset: usize, buf: &[u8]) -> usize {
             written
         }
         FileSource::Ext4(path) => ext4::write(path, offset as u64, buf),
+        FileSource::PipeWrite(id) => pipe::write(*id, buf).max(0) as usize,
         _ => 0,
     }
 }
 
 pub fn close(source: &FileSource) {
-    if let FileSource::Udp(handle) = source {
-        crate::net::remove_socket(*handle);
+    match source {
+        FileSource::Udp(handle) => crate::net::remove_socket(*handle),
+        FileSource::PipeRead(id) => pipe::close(*id, false),
+        FileSource::PipeWrite(id) => pipe::close(*id, true),
+        _ => {}
     }
+}
+
+pub fn dup(source: &FileSource) -> Option<FileSource> {
+    Some(source.clone())
 }

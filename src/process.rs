@@ -44,6 +44,8 @@ pub struct OpenFile {
 pub struct Process {
     pid: u64,
     parent: u64,
+    pgid: u64,
+    sid: u64,
     space: AddressSpace,
     fds: [Option<OpenFile>; MAX_FDS],
     heap_top: u64,
@@ -67,6 +69,8 @@ impl Process {
         Self {
             pid: 0,
             parent: 0,
+            pgid: 0,
+            sid: 0,
             space: AddressSpace::empty(),
             fds: [const { None }; MAX_FDS],
             heap_top: 0,
@@ -103,6 +107,8 @@ pub fn alloc_process() -> Option<usize> {
             *process = Process {
                 pid: *next_pid,
                 parent: 0,
+                pgid: *next_pid,
+                sid: *next_pid,
                 space,
                 fds,
                 heap_top: HEAP_BASE,
@@ -131,7 +137,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
         let child =
             (1..MAX_PROCESSES).find(|&index| unsafe { !(*PROCESSES[index].0.get()).alive })?;
         let space = AddressSpace::new_kernel_clone();
-        let (fds, heap_top, vmas, vma_count, parent_pid) = unsafe {
+        let (fds, heap_top, vmas, vma_count, parent_pid, pgid, sid) = unsafe {
             let parent = &*PROCESSES[parent_handle].0.get();
             (
                 parent.fds.clone(),
@@ -139,12 +145,16 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 parent.vmas,
                 parent.vma_count,
                 parent.pid,
+                parent.pgid,
+                parent.sid,
             )
         };
         unsafe {
             *PROCESSES[child].0.get() = Process {
                 pid: *next_pid,
                 parent: parent_pid,
+                pgid,
+                sid,
                 space,
                 fds,
                 heap_top,
@@ -305,15 +315,113 @@ fn write_user_bytes(mapper: &mut OffsetPageTable<'static>, virt: u64, bytes: &[u
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
 }
 
+pub fn setpgid(me: usize, pid: i64, pgid: i64) -> i64 {
+    let my_pid = pid_of(me);
+    let _guard = POOL_LOCK.lock();
+    for slot in PROCESSES.iter() {
+        let process = unsafe { &*slot.0.get() };
+        if !process.alive {
+            continue;
+        }
+        let target = if pid == 0 { my_pid } else { pid as u64 };
+        if process.pid != target {
+            continue;
+        }
+        let is_self = process.pid == my_pid;
+        let is_child = process.parent == my_pid && !process.exited;
+        if !is_self && !is_child {
+            return -1;
+        }
+        let new_pgid = if pgid == 0 { target } else { pgid as u64 };
+        if new_pgid != target {
+            let mut group_exists = false;
+            for other in PROCESSES.iter() {
+                let other = unsafe { &*other.0.get() };
+                if other.alive && other.pgid == new_pgid {
+                    group_exists = true;
+                    break;
+                }
+            }
+            if !group_exists {
+                return -3;
+            }
+        }
+        unsafe {
+            (*PROCESSES[find_handle(target)].0.get()).pgid = new_pgid;
+        }
+        return 0;
+    }
+    -3
+}
+
+fn find_handle(pid: u64) -> usize {
+    for index in 0..MAX_PROCESSES {
+        let process = unsafe { &*PROCESSES[index].0.get() };
+        if process.alive && process.pid == pid {
+            return index;
+        }
+    }
+    0
+}
+
+pub fn getpgid(me: usize, pid: i64) -> i64 {
+    let my_pid = pid_of(me);
+    let target = if pid == 0 { my_pid } else { pid as u64 };
+    for slot in PROCESSES.iter() {
+        let process = unsafe { &*slot.0.get() };
+        if process.alive && process.pid == target {
+            return process.pgid as i64;
+        }
+    }
+    -3
+}
+
+pub fn setsid(me: usize) -> i64 {
+    let process = unsafe { &*PROCESSES[me].0.get() };
+    let pid = process.pid;
+    if process.pgid == pid {
+        return -1;
+    }
+    for slot in PROCESSES.iter() {
+        let other = unsafe { &*slot.0.get() };
+        if other.alive && other.sid == pid {
+            return -1;
+        }
+    }
+    unsafe {
+        let process = &mut *PROCESSES[me].0.get();
+        process.sid = pid;
+        process.pgid = pid;
+    }
+    pid as i64
+}
+
+pub fn getsid(me: usize, pid: i64) -> i64 {
+    let my_pid = pid_of(me);
+    let target = if pid == 0 { my_pid } else { pid as u64 };
+    for slot in PROCESSES.iter() {
+        let process = unsafe { &*slot.0.get() };
+        if process.alive && process.pid == target {
+            return process.sid as i64;
+        }
+    }
+    -3
+}
+
 pub fn is_exited(handle: usize) -> bool {
     unsafe { (*PROCESSES[handle].0.get()).exited }
 }
 
-pub fn has_children(me: usize) -> bool {
+pub fn has_children(me: usize, want_pid: i64) -> bool {
     let my_pid = pid_of(me);
+    let my_pgid = unsafe { (*PROCESSES[me].0.get()).pgid };
     for slot in PROCESSES[1..].iter() {
         let process = unsafe { &*slot.0.get() };
-        if process.alive && !process.exited && process.parent == my_pid {
+        let matches = want_pid == -1
+            || (want_pid == 0 && process.pgid == my_pgid)
+            || (want_pid < -1 && process.pgid == (-want_pid) as u64)
+            || process.pid == want_pid as u64;
+        if process.alive && !process.exited && process.parent == my_pid && matches {
             return true;
         }
     }
@@ -334,6 +442,43 @@ pub fn open(handle: usize, name: &str, create: bool) -> Option<u64> {
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
     process.fds[slot] = Some(OpenFile { source, offset: 0 });
     Some(slot as u64)
+}
+
+pub fn pipefds(handle: usize, ids: (usize, usize)) -> Option<(u64, u64)> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let first = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    let second = (first + 1..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[first] = Some(OpenFile {
+        source: vfs::FileSource::PipeRead(ids.0),
+        offset: 0,
+    });
+    process.fds[second] = Some(OpenFile {
+        source: vfs::FileSource::PipeWrite(ids.1),
+        offset: 0,
+    });
+    Some((first as u64, second as u64))
+}
+
+pub fn dup_fd(handle: usize, fd: u64) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let source = process.fds.get(fd as usize)?.as_ref()?.source.clone();
+    let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(OpenFile { source, offset: 0 });
+    Some(slot as u64)
+}
+
+pub fn dup2_fd(handle: usize, fd: u64, new_fd: u64) -> Option<u64> {
+    if new_fd >= MAX_FDS as u64 {
+        return None;
+    }
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let source = process.fds.get(fd as usize)?.as_ref()?.source.clone();
+    if let Some(existing) = &mut process.fds[new_fd as usize] {
+        vfs::close(&existing.source);
+    }
+    let wrapped = OpenFile { source, offset: 0 };
+    process.fds[new_fd as usize] = Some(wrapped);
+    Some(new_fd)
 }
 
 pub fn open_udp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {
@@ -381,8 +526,10 @@ pub fn read(handle: usize, fd: u64, buf: &mut [u8]) -> i64 {
         return EBADF;
     };
     let count = vfs::read(&file.source, file.offset, buf);
-    file.offset += count;
-    count as i64
+    if count > 0 {
+        file.offset += count as usize;
+    }
+    count
 }
 
 pub fn close(handle: usize, fd: u64) -> i64 {
