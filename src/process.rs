@@ -70,11 +70,18 @@ pub fn alloc_process() -> Option<usize> {
         let space = AddressSpace::new_kernel_clone();
         unsafe {
             let process = &mut *PROCESSES[handle].0.get();
+            let mut fds = [const { None }; MAX_FDS];
+            for fd in fds.iter_mut().take(3) {
+                *fd = Some(OpenFile {
+                    source: vfs::FileSource::Tty,
+                    offset: 0,
+                });
+            }
             *process = Process {
                 pid: *next_pid,
                 parent: 0,
                 space,
-                fds: [const { None }; MAX_FDS],
+                fds,
                 heap_top: HEAP_BASE,
                 alive: true,
                 exited: false,
@@ -239,6 +246,17 @@ pub fn open(handle: usize, name: &str) -> Option<u64> {
     let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
     process.fds[slot] = Some(OpenFile { source, offset: 0 });
     Some(slot as u64)
+}
+
+pub fn write(handle: usize, fd: u64, buf: &[u8]) -> i64 {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let Some(slot) = process.fds.get_mut(fd as usize) else {
+        return EBADF;
+    };
+    let Some(file) = slot else {
+        return EBADF;
+    };
+    vfs::write(&file.source, buf) as i64
 }
 
 pub fn read(handle: usize, fd: u64, buf: &mut [u8]) -> i64 {

@@ -4,6 +4,7 @@ use crate::fs::{fat, initfs};
 pub enum FileSource {
     Initfs(usize),
     Fat { cluster: u32, size: u32 },
+    Tty,
 }
 
 pub fn open(path: &str) -> Option<FileSource> {
@@ -15,6 +16,8 @@ pub fn open(path: &str) -> Option<FileSource> {
             cluster: file.cluster,
             size: file.size,
         })
+    } else if path == "dev/tty" {
+        Some(FileSource::Tty)
     } else {
         None
     }
@@ -30,5 +33,17 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> usize {
             };
             fat::read(&file, offset, buf)
         }
+        FileSource::Tty => crate::tty::read(buf),
+    }
+}
+
+pub fn write(source: &FileSource, buf: &[u8]) -> usize {
+    match source {
+        FileSource::Tty => {
+            crate::tty::write_bytes(buf);
+            crate::serial::write_bytes(buf);
+            buf.len()
+        }
+        _ => 0,
     }
 }

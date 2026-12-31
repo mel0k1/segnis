@@ -77,7 +77,6 @@ unsafe extern "C" {
 
 const SYSRET_FMASK: u64 = 0x0025_7fd5;
 const ENOSYS: i64 = -38;
-const EBADF: i64 = -9;
 const EFAULT: i64 = -14;
 const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
@@ -228,9 +227,6 @@ fn read_user_str(path: u64) -> Result<&'static str, i64> {
 }
 
 fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
-    if fd != 1 && fd != 2 {
-        return EBADF;
-    }
     if count == 0 {
         return 0;
     }
@@ -251,6 +247,10 @@ fn sys_write(fd: u64, buf: u64, count: u64) -> i64 {
         page += 0x1000;
     }
     let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
-    serial::write_bytes(bytes);
-    count as i64
+    if fd == 1 || fd == 2 {
+        crate::tty::write_bytes(bytes);
+        serial::write_bytes(bytes);
+        return count as i64;
+    }
+    process::write(current_process(), fd, bytes)
 }

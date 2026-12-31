@@ -148,3 +148,61 @@ pub fn write_str(text: &str) {
         write_byte(byte);
     }
 }
+
+struct Input {
+    bytes: [u8; 256],
+    read_index: usize,
+    write_index: usize,
+}
+
+impl Input {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; 256],
+            read_index: 0,
+            write_index: 0,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        let next = (self.write_index + 1) % self.bytes.len();
+        if next == self.read_index {
+            return;
+        }
+        self.bytes[self.write_index] = byte;
+        self.write_index = next;
+    }
+
+    fn pop(&mut self) -> Option<u8> {
+        if self.read_index == self.write_index {
+            return None;
+        }
+        let byte = self.bytes[self.read_index];
+        self.read_index = (self.read_index + 1) % self.bytes.len();
+        Some(byte)
+    }
+}
+
+static INPUT: Mutex<Input> = Mutex::new(Input::new());
+
+pub fn push_input(byte: u8) {
+    INPUT.lock().push(byte);
+}
+
+pub fn read(buf: &mut [u8]) -> usize {
+    let mut input = INPUT.lock();
+    let mut count = 0usize;
+    while count < buf.len()
+        && let Some(byte) = input.pop()
+    {
+        buf[count] = byte;
+        count += 1;
+    }
+    count
+}
+
+pub fn write_bytes(bytes: &[u8]) {
+    for byte in bytes {
+        write_byte(*byte);
+    }
+}

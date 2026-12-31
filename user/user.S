@@ -90,6 +90,43 @@ _start:
     mov $8, %rdx
     syscall
 
+    xor %rax, %rax
+    lea buf(%rip), %rsi
+    mov $64, %rdx
+    xor %rdi, %rdi
+    syscall
+    cmp $0, %rax
+    jne fail_tty
+    mov $1, %rax
+    mov $1, %rdi
+    lea tty_read_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+
+    lea devtty(%rip), %rdi
+    mov $2, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_tty
+    mov %rax, %rbx
+    mov $1, %rax
+    mov %rbx, %rdi
+    lea tty_write_ok(%rip), %rsi
+    mov $13, %rdx
+    syscall
+    cmp $13, %rax
+    jne fail_tty
+    mov %rbx, %rdi
+    mov $3, %rax
+    syscall
+    cmp $0, %rax
+    jl fail_tty
+    mov $1, %rax
+    mov $1, %rdi
+    lea tty_close_ok(%rip), %rsi
+    mov $13, %rdx
+    syscall
+
     mov $57, %rax
     syscall
     cmp $0, %rax
@@ -122,6 +159,16 @@ child_path:
     syscall
     mov $60, %rax
     mov $7, %rdi
+    syscall
+
+fail_tty:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_tty(%rip), %rsi
+    mov $8, %rdx
+    syscall
+    mov $60, %rax
+    mov $9, %rdi
     syscall
 
 fail_wait:
@@ -208,8 +255,18 @@ fork_ok:
     .ascii "fork ok\n"
 wait_ok:
     .ascii "wait ok\n"
+tty_read_ok:
+    .ascii "tty read ok\n"
+tty_write_ok:
+    .ascii "tty write ok\n"
+tty_close_ok:
+    .ascii "tty close ok\n"
+devtty:
+    .asciz "/dev/tty"
 bad_wait:
     .ascii "bad wait\n"
+bad_tty:
+    .ascii "bad tty\n"
 disk_ok:
     .ascii "disk ok\n"
 bad_pid:

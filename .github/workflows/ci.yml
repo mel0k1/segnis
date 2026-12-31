@@ -66,6 +66,9 @@ jobs:
           grep -q "close ok" serial.log || { echo "close marker missing"; exit 1; }
           grep -q "fork ok" serial.log || { echo "fork marker missing"; exit 1; }
           grep -q "wait ok" serial.log || { echo "wait marker missing"; exit 1; }
+          grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
+          grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
+          grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }
           grep -q "hello from fat disk" serial.log || { echo "fat read marker missing"; exit 1; }
           grep -q "disk ok" serial.log || { echo "disk marker missing"; exit 1; }
           grep -q "tcp echo ok" serial.log || { echo "tcp marker missing"; exit 1; }
