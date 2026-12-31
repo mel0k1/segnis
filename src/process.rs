@@ -727,7 +727,7 @@ pub fn dup_fd_from(handle: usize, fd: u64, min_fd: u64, cloexec: bool) -> Option
     if cloexec {
         file.fd_flags |= FD_CLOEXEC;
     }
-    let start = (min_fd as usize).max(0);
+    let start = min_fd as usize;
     let slot = (start..MAX_FDS).find(|&i| process.fds[i].is_none())?;
     process.fds[slot] = Some(file);
     Some(slot as u64)
