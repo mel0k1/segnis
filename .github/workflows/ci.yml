@@ -81,6 +81,7 @@ jobs:
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }
           grep -q "hello from fat disk" serial.log || { echo "fat read marker missing"; exit 1; }
           grep -q "disk ok" serial.log || { echo "disk marker missing"; exit 1; }
+          grep -q "dhcp ok" serial.log || { echo "dhcp marker missing"; exit 1; }
           grep -q "tcp echo ok" serial.log || { echo "tcp marker missing"; exit 1; }
           grep -q "udp recv ok" serial.log || { echo "udp marker missing"; exit 1; }
           grep -q "sock send ok" serial.log || { echo "sock send marker missing"; exit 1; }

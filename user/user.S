@@ -214,7 +214,10 @@ send_retry:
     mov $16, %r9
     syscall
     cmp $17, %rax
+    je send_flush
+    cmp $-11, %rax
     jne fail_sock
+send_flush:
     mov $3000000, %rdx
 send_pause:
     dec %rdx

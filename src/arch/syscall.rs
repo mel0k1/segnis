@@ -175,13 +175,15 @@ fn sys_socket(domain: u64, kind: u64) -> i64 {
         return EAFNOSUPPORT;
     }
     let handle = crate::net::add_socket(crate::net::new_udp_socket());
-    match process::open_udp(current_process(), handle) {
+    let result = match process::open_udp(current_process(), handle) {
         Some(fd) => fd as i64,
         None => {
             crate::net::remove_socket(handle);
             -24
         }
-    }
+    };
+    log::debug!("socket -> {}", result);
+    result
 }
 
 fn sys_bind(fd: u64, addr: u64, len: u64) -> i64 {
@@ -206,14 +208,16 @@ fn sys_bind(fd: u64, addr: u64, len: u64) -> i64 {
     };
     let mut net = crate::net::NET.lock();
     let state = net.as_mut().expect("net state");
-    match state
+    let result = match state
         .sockets
         .get_mut::<crate::net::UdpSocket>(handle)
         .bind(listen)
     {
         Ok(()) => 0,
         Err(_) => -22,
-    }
+    };
+    log::debug!("bind fd {} -> {}", fd, result);
+    result
 }
 
 fn sys_sendto(fd: u64, buf: u64, count: u64, addr: u64, addrlen: u64) -> i64 {
@@ -234,6 +238,7 @@ fn sys_sendto(fd: u64, buf: u64, count: u64, addr: u64, addrlen: u64) -> i64 {
     let state = net.as_mut().expect("net state");
     let udp = state.sockets.get_mut::<crate::net::UdpSocket>(handle);
     if !udp.can_send() {
+        log::debug!("sendto fd {}: EAGAIN", fd);
         return EAGAIN;
     }
     match udp.send_slice(bytes, endpoint) {
