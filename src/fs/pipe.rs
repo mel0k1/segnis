@@ -41,7 +41,7 @@ pub fn read(id: usize, buf: &mut [u8], _nonblock: bool) -> i64 {
                 if !pipe.writer_open {
                     break 0;
                 }
-                if !pipe.readers.iter().any(|task| *task == me) {
+                if !pipe.readers.contains(&me) {
                     pipe.readers.push(me);
                 }
                 crate::task::set_blocked(me, true);
@@ -81,7 +81,7 @@ pub fn write(id: usize, buf: &[u8], _nonblock: bool) -> i64 {
     for byte in &buf[..count] {
         pipe.buffer.push_back(*byte);
     }
-    let woken: Vec<usize> = pipe.readers.drain(..).collect();
+    let woken: Vec<usize> = core::mem::take(&mut pipe.readers);
     drop(pipes);
     for handle in woken {
         crate::task::wake_task(handle);
@@ -98,10 +98,10 @@ pub fn close(id: usize, write_end: bool) {
         };
         if write_end {
             pipe.writer_open = false;
-            woken = pipe.readers.drain(..).collect();
+            woken = core::mem::take(&mut pipe.readers);
         } else {
             pipe.reader_open = false;
-            woken = pipe.writers.drain(..).collect();
+            woken = core::mem::take(&mut pipe.writers);
         }
     }
     for handle in woken {

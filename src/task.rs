@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use log::info;
 use spin::Mutex;
 use x86_64::VirtAddr;
-use x86_64::structures::paging::Translate;
 use x86_64::instructions::interrupts;
+use x86_64::structures::paging::Translate;
 
 use crate::arch::{gdt, lapic, percpu, time};
 use crate::process;
@@ -159,11 +159,13 @@ pub fn spawn_idle(cpu: usize) -> bool {
     true
 }
 
+#[allow(dead_code)]
 pub fn current_task_stack() -> Option<usize> {
     let me = percpu::current().sched.running?;
     Some(unsafe { task_ref(me).stack } as usize)
 }
 
+#[allow(dead_code)]
 pub fn task_is_thread(handle: usize) -> bool {
     unsafe { task_ref(handle).thread }
 }
@@ -195,7 +197,7 @@ pub fn thread_exit_current() -> ! {
     if clear != 0 {
         let proc_handle = unsafe { task_ref(handle).process };
         let space = process::space_of(proc_handle);
-        let mut mapper = space.mapper().expect("clear tid mapper");
+        let mapper = space.mapper().expect("clear tid mapper");
         if let Some(physical) = mapper.translate_addr(VirtAddr::new(clear)) {
             let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u32;
             unsafe { target.write_volatile(0) };
@@ -387,7 +389,11 @@ pub struct ThreadSpawn {
     pub ptid: u64,
 }
 
-pub fn spawn_thread_child(context: &ForkFrame, process: usize, spawn: &ThreadSpawn) -> Option<usize> {
+pub fn spawn_thread_child(
+    context: &ForkFrame,
+    process: usize,
+    spawn: &ThreadSpawn,
+) -> Option<usize> {
     let mut thread_context = context.clone();
     thread_context.rsp = spawn.stack;
     let handle = alloc_with_stack(
@@ -404,7 +410,7 @@ pub fn spawn_thread_child(context: &ForkFrame, process: usize, spawn: &ThreadSpa
     if spawn.ptid != 0 {
         let proc_handle = unsafe { task_ref(handle).process };
         let space = process::space_of(proc_handle);
-        let mut mapper = space.mapper().expect("ptid mapper");
+        let mapper = space.mapper().expect("ptid mapper");
         if let Some(physical) = mapper.translate_addr(VirtAddr::new(spawn.ptid)) {
             let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u32;
             unsafe { target.write_volatile(handle as u32) };

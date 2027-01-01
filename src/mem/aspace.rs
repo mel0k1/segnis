@@ -92,7 +92,10 @@ pub fn describe_pte(virt: u64) -> alloc::string::String {
     let pt_index = (virt >> 12) & 0x1ff;
     let hhdm = crate::mem::paging::hhdm_offset();
     unsafe {
-        let cr3 = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+        let cr3 = x86_64::registers::control::Cr3::read()
+            .0
+            .start_address()
+            .as_u64();
         let pml4_table = (hhdm + cr3) as *const u64;
         let pml4_entry = *pml4_table.add(pml4_index as usize);
         if pml4_entry & 1 == 0 {

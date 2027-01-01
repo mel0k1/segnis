@@ -278,14 +278,7 @@ const CLONE_SETTLS: u64 = 0x0008_0000;
 const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x0200_0000;
 
-fn sys_clone(
-    frame: *mut u64,
-    flags: u64,
-    stack: u64,
-    ptid: u64,
-    ctid: u64,
-    tls: u64,
-) -> i64 {
+fn sys_clone(frame: *mut u64, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
     let context = task::ForkFrame::from_frame(frame);
     if flags & CLONE_VM != 0 {
         let spawn = task::ThreadSpawn {
@@ -333,7 +326,9 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
             if !user_range(addr, 8) {
                 return EFAULT;
             }
-            unsafe { (addr as *mut u64).write_volatile(task::task_fs_base(task::current_handle())) };
+            unsafe {
+                (addr as *mut u64).write_volatile(task::task_fs_base(task::current_handle()))
+            };
             0
         }
         _ => -22,

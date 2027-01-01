@@ -328,7 +328,7 @@ fn map_shared_vmas(parent_handle: usize, child: usize) {
         return;
     }
     let parent_space = unsafe { &*PROCESSES[parent_handle].0.get() };
-    let mut mapper = parent_space.space.mapper().expect("shared mapper");
+    let mapper = parent_space.space.mapper().expect("shared mapper");
     for (start, end) in shared {
         let mut cursor = start & !0xfff;
         while cursor < end {
@@ -337,9 +337,11 @@ fn map_shared_vmas(parent_handle: usize, child: usize) {
             );
             if let Ok(frame) = mapper.translate_page(page) {
                 unsafe {
-                    (*PROCESSES[child].0.get())
-                        .space
-                        .map_user_page(VirtAddr::new(cursor), frame, flags_for_shared())
+                    (*PROCESSES[child].0.get()).space.map_user_page(
+                        VirtAddr::new(cursor),
+                        frame,
+                        flags_for_shared(),
+                    )
                 };
             }
             cursor += 0x1000;
@@ -537,7 +539,6 @@ pub fn set_cwd(handle: usize, path: alloc::string::String) {
 pub fn reset_fs_base(handle: usize) {
     set_fs_base(handle, 0);
 }
-
 
 pub fn sigaction_set(me: usize, sig: u64, entry: SigEntry) -> bool {
     if sig == 0 || sig > 64 {
