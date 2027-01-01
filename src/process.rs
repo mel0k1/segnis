@@ -687,6 +687,16 @@ fn write_user_bytes(mapper: &mut OffsetPageTable<'static>, virt: u64, bytes: &[u
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
 }
 
+pub fn vma_desc(handle: usize, addr: u64) -> alloc::string::String {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    for vma in process.vmas[..process.vma_count].iter() {
+        if vma.start <= addr && addr < vma.end {
+            return alloc::format!("vma {:#x}-{:#x} prot {}", vma.start, vma.end, vma.prot);
+        }
+    }
+    alloc::format!("no vma for {:#x}", addr)
+}
+
 pub fn write_user_mem(handle: usize, virt: u64, bytes: &[u8]) -> bool {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let mapper = process.space.mapper().expect("user mem mapper");
@@ -757,13 +767,6 @@ pub fn add_vma(handle: usize, start: u64, end: u64, prot: u8) -> bool {
     };
     process.vma_count += 1;
     true
-}
-
-pub fn vma_any_at(handle: usize, virt: u64) -> bool {
-    let process = unsafe { &*PROCESSES[handle].0.get() };
-    process.vmas[..process.vma_count]
-        .iter()
-        .any(|vma| virt >= vma.start && virt < vma.end)
 }
 
 pub fn vma_writable_at(handle: usize, virt: u64) -> bool {
@@ -1302,6 +1305,7 @@ pub fn close(handle: usize, fd: u64) -> i64 {
 }
 
 pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
+    let _guard = MAP_LOCK.lock();
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let base = if process.heap_base == 0 {
         HEAP_BASE
@@ -1366,7 +1370,14 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     process.heap_top
 }
 
+pub static MAP_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, shared: bool) -> i64 {
+    let _guard = MAP_LOCK.lock();
+    mmap_locked(handle, addr, length, prot, fixed, shared)
+}
+
+fn mmap_locked(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, shared: bool) -> i64 {
     if length == 0 {
         return -22;
     }
@@ -1405,7 +1416,7 @@ pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, share
         }
     }
     if fixed {
-        munmap(handle, candidate, pages);
+        munmap_locked(handle, candidate, pages);
     }
     if process.vma_count == process.vmas.len() {
         return -12;
@@ -1440,19 +1451,53 @@ fn map_vma(space: &mut AddressSpace, vma: &Vma) -> bool {
 }
 
 fn vma_flags(prot: u8) -> PageTableFlags {
-    let mut flags =
-        PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
-    let effective = if prot == 0 { prot | 2 } else { prot };
-    if effective & 2 != 0 {
+    let mut flags = PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE;
+    if prot != 0 {
+        flags |= PageTableFlags::USER_ACCESSIBLE;
+    }
+    if prot & 2 != 0 {
         flags |= PageTableFlags::WRITABLE;
     }
-    if effective & 4 != 0 {
+    if prot & 4 != 0 {
         flags &= !PageTableFlags::NO_EXECUTE;
     }
     flags
 }
 
+pub fn relax_parent_flags(virt: u64, flags: PageTableFlags) {
+    let hhdm = paging::hhdm_offset();
+    unsafe {
+        let cr3 = x86_64::registers::control::Cr3::read()
+            .0
+            .start_address()
+            .as_u64();
+        let mut table = (hhdm + cr3) as *mut u64;
+        for level in 0..3u64 {
+            let shift = 39 - level * 9;
+            let index = ((virt >> shift) & 0x1ff) as usize;
+            let slot = table.add(index);
+            let mut entry = *slot;
+            if entry & 1 == 0 {
+                return;
+            }
+            entry |= PageTableFlags::PRESENT.bits();
+            if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+                entry |= PageTableFlags::USER_ACCESSIBLE.bits();
+            }
+            if flags.contains(PageTableFlags::WRITABLE) {
+                entry |= PageTableFlags::WRITABLE.bits();
+            }
+            if !flags.contains(PageTableFlags::NO_EXECUTE) {
+                entry &= !PageTableFlags::NO_EXECUTE.bits();
+            }
+            *slot = entry;
+            table = (hhdm + (entry & 0x000f_ffff_ffff_f000)) as *mut u64;
+        }
+    }
+}
+
 pub fn mprotect(handle: usize, addr: u64, length: u64, prot: u64) -> i64 {
+    let _guard = MAP_LOCK.lock();
     if length == 0 || addr % 0x1000 != 0 {
         return -22;
     }
@@ -1477,6 +1522,7 @@ pub fn mprotect(handle: usize, addr: u64, length: u64, prot: u64) -> i64 {
         unsafe {
             if let Ok(flush) = mapper.update_flags(page, vma_flags((prot & 7) as u8)) {
                 flush.flush();
+                relax_parent_flags(cursor, vma_flags((prot & 7) as u8));
             }
         }
         cursor += 0x1000;
@@ -1491,6 +1537,11 @@ pub fn mprotect(handle: usize, addr: u64, length: u64, prot: u64) -> i64 {
 }
 
 pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {
+    let _guard = MAP_LOCK.lock();
+    munmap_locked(handle, addr, length)
+}
+
+fn munmap_locked(handle: usize, addr: u64, length: u64) -> i64 {
     if length == 0 || addr % 0x1000 != 0 {
         return -22;
     }
@@ -1506,7 +1557,8 @@ pub fn munmap(handle: usize, addr: u64, length: u64) -> i64 {
             while cursor < end {
                 let page =
                     x86_64::structures::paging::Page::containing_address(VirtAddr::new(cursor));
-                if let Ok((freed, _flush)) = mapper.unmap(page) {
+                if let Ok((freed, flush)) = mapper.unmap(page) {
+                    flush.flush();
                     frame::free(freed);
                 }
                 cursor += 0x1000;
