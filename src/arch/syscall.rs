@@ -1331,7 +1331,7 @@ fn sys_recvfrom(fd: u64, buf: u64, count: u64, addr: u64, addrlen_ptr: u64) -> i
     }
     if let Some(unix_id) = process::unix_handle(current_process(), fd) {
         let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
-        return crate::fs::unix::read(unix_id, 0, bytes);
+        return crate::fs::unix::read(unix_id, 0, bytes, false);
     }
     if let Some(tcp) = process::tcp_handle(current_process(), fd) {
         return tcp_recv(fd, tcp, buf, count);
@@ -1581,7 +1581,7 @@ fn sys_recvmsg(fd: u64, msghdr: u64) -> i64 {
     }
     let bytes = unsafe { slice::from_raw_parts_mut(iov_base as *mut u8, iov_len as usize) };
     if let Some(unix_id) = process::unix_handle(current_process(), fd) {
-        let count = crate::fs::unix::read(unix_id, 0, bytes);
+        let count = crate::fs::unix::read(unix_id, 0, bytes, false);
         if control != 0 && control_len >= 16 && user_range(control, control_len) {
             let fds = crate::fs::unix::pop_fds(unix_id);
             let mut records: Vec<u8> = Vec::new();
