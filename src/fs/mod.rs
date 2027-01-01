@@ -5,4 +5,5 @@ pub mod fat;
 pub mod initfs;
 pub mod pipe;
 pub mod timerfd;
+pub mod unix;
 pub mod vfs;

@@ -24,6 +24,10 @@ rustc $MUSL user/musl_threads.rs -o /tmp/THREADS.BIN > /tmp/threads.log 2>&1 || 
 debugfs -w -R "write /tmp/THREADS.BIN THREADS.BIN" /tmp/ext4.img > /dev/null 2>&1
 rustc $MUSL -C link-arg=-lc user/musl_fault.rs -o /tmp/FAULT.BIN > /tmp/fault.log 2>&1 || { cat /tmp/fault.log; exit 1; }
 debugfs -w -R "write /tmp/FAULT.BIN FAULT.BIN" /tmp/ext4.img > /dev/null 2>&1
+rustc $MUSL user/musl_tcp.rs -o /tmp/TCP.BIN > /tmp/tcp.log 2>&1 || { cat /tmp/tcp.log; exit 1; }
+debugfs -w -R "write /tmp/TCP.BIN TCP.BIN" /tmp/ext4.img > /dev/null 2>&1
+rustc $MUSL user/musl_unix.rs -o /tmp/UNIX.BIN > /tmp/unix.log 2>&1 || { cat /tmp/unix.log; exit 1; }
+debugfs -w -R "write /tmp/UNIX.BIN UNIX.BIN" /tmp/ext4.img > /dev/null 2>&1
 set +e
 timeout 240 qemu-system-x86_64 -L /tmp/qrom -bios /tmp/qrom/bios-256k.bin -M q35 -m 512M -smp 4 \
   -display none -serial file:/tmp/serial.log \

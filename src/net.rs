@@ -8,6 +8,7 @@ use managed::ManagedSlice;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{Socket as TcpSocket, State};
+pub use smoltcp::socket::tcp::State as TcpState;
 pub use smoltcp::socket::udp::Socket as UdpSocket;
 use smoltcp::socket::udp::{PacketBuffer, PacketMetadata};
 use smoltcp::time::Instant;
@@ -124,10 +125,54 @@ pub fn add_socket(socket: UdpSocket<'static>) -> SocketHandle {
     state.sockets.add(socket)
 }
 
+pub fn swap_socket(fd: u64, old: SocketHandle, fresh: SocketHandle) {
+    let mut net = NET.lock();
+    let state = net.as_mut().expect("net state");
+    state.sockets.remove(old);
+    let _ = fd;
+}
+
 pub fn remove_socket(handle: SocketHandle) {
     let mut net = NET.lock();
     let state = net.as_mut().expect("net state");
     state.sockets.remove(handle);
+}
+
+pub fn new_tcp_socket() -> TcpSocket<'static> {
+    TcpSocket::new(
+        ManagedSlice::Owned(vec![0u8; 65536]),
+        ManagedSlice::Owned(vec![0u8; 65536]),
+    )
+}
+
+pub fn add_tcp_socket(socket: TcpSocket<'static>) -> SocketHandle {
+    let mut net = NET.lock();
+    let state = net.as_mut().expect("net state");
+    state.sockets.add(socket)
+}
+
+pub fn with_tcp<R>(
+    handle: SocketHandle,
+    f: impl FnOnce(&mut TcpSocket, &mut Interface) -> R,
+) -> Option<R> {
+    let mut net = NET.lock();
+    let state = net.as_mut().expect("net state");
+    let result = {
+        let socket = state.sockets.get_mut::<TcpSocket>(handle);
+        let iface = &mut state.iface;
+        f(socket, iface)
+    };
+    Some(result)
+}
+
+pub fn with_tcp_state<R>(
+    handle: SocketHandle,
+    f: impl FnOnce(&mut TcpSocket) -> Option<R>,
+) -> Option<R> {
+    let mut net = NET.lock();
+    let state = net.as_mut().expect("net state");
+    let socket = state.sockets.get_mut::<TcpSocket>(handle);
+    f(socket)
 }
 
 pub fn exchanged() -> bool {

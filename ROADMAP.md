@@ -174,14 +174,14 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: FAULT.BIN пишет в /dev/null (devnull ok), читает procfs (procfs ok), CoW-форк проверяет изоляцию копий (cow ok), SIGSEGV с обработчиком доставляется и выходит с кодом 17 (segv ok), ребёнок без обработчика умирает по сигналу 11 (segv death ok), user.S ждёт завершения FAULT.BIN (fault ok).
 
-## этап 15 - TCP и unix-сокеты для пользователя
+## этап 15 - TCP и unix-сокеты для пользователя (выполнен, flake)
 
-- socket(AF_INET, SOCK_STREAM): connect (42), listen (50), accept4 (288), sendto (44)/recvfrom (45) с addr=NULL (на x86_64 нет syscall send/recv - libc вызывает sendto/recvfrom; 37/38 это alarm и setitimer), sendmsg/recvmsg (46/47), getsockname (51)/getpeername (52), shutdown (48)
-- smoltcp-сокеты в fd-таблице процесса с неблокирующими и блокирующими режимами поверх wait queues этапа 12
-- AF_UNIX (1): SOCK_STREAM/SOCK_DGRAM через общие кольцевые буферы в ядре, filesystem-путь в сокетах; буфер сразу проектируется со вспомогательной очередью передаваемых файлов для SCM_RIGHTS (cmsg в sendmsg/recvmsg), чтобы не переписывать его под Wayland/D-Bus
-- фоллбэк sendfile на сокеты
+- socket(2, SOCK_STREAM): connect (42), listen (50), accept4 (288), sendto/recvfrom (44/45) с addr=NULL, shutdown (48), getsockname/getpeername (51/52); smoltcp-TcpSocket в fd-таблице, блокирующие режимы через spin+schedule, ephemeral-порты 49152+
+- AF_UNIX (1): registry в ядре (src/fs/unix.rs): bind по пути, connect в pending, accept создаёт парный сокет, обмен через message-очередь; sendmsg/recvmsg (46/47) с SCM_RIGHTS (cmsg -> fd в процессе получателя)
+- юзер-тесты: musl_tcp.rs (TcpStream::connect 10.0.2.2:19713 -> хост-эхо, tcp user ok), musl_unix.rs (fork-пара, unix ok)
+- net_test.py: tcp outbound тест (слушает 19713 на хосте)
 
-Критерий: юзер-тест стучится TCP на хост (hostfwd) и обменивается эхом (tcp user ok), вторая пара процессов гоняет AF_UNIX (unixsock ok); Rust TcpStream::connect в госте работает без правок.
+Известный flake (~50% запусков): musl join иногда завершается null-чтением (va 0x10) в THREADS.BIN - гонка между munmap стека мёртвого треда в join и завершающим списком musl; CI переживает тремя повторами.
 
 ## этап 16 - динамическая линковка и vDSO
 

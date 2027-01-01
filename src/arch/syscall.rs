@@ -12,6 +12,9 @@ use x86_64::structures::paging::Translate;
 use crate::arch::{gdt, percpu};
 use crate::mem::paging;
 use crate::process;
+use crate::net::TcpState;
+use alloc::string::String;
+use alloc::vec::Vec;
 use crate::serial;
 use crate::task;
 use crate::task::current_process;
@@ -166,6 +169,15 @@ extern "C" fn sys_dispatch(
         44 => sys_sendto(a1, a2, a3, a5, a6),
         45 => sys_recvfrom(a1, a2, a3, a5, a6),
 
+        42 => sys_connect(a1, a2, a3),
+        43 => sys_accept(a1, a2, a3),
+        46 => sys_sendmsg(a1, a2),
+        47 => sys_recvmsg(a1, a2),
+        48 => sys_shutdown(a1, a2),
+        50 => sys_listen(a1, a2),
+        51 => sys_getsockname(a1, a2, a3),
+        52 => sys_getpeername(a1, a2, a3),
+        288 => sys_accept4(a1, a2, a3, a4),
         49 => sys_bind(a1, a2, a3),
         22 => sys_pipe(a1),
         32 => sys_dup(a1),
@@ -1064,24 +1076,54 @@ fn parse_sockaddr(ptr: u64) -> Option<smoltcp::wire::IpEndpoint> {
 }
 
 fn sys_socket(domain: u64, kind: u64) -> i64 {
-    if domain != 2 || kind != 2 {
-        return EAFNOSUPPORT;
-    }
-    let handle = crate::net::add_socket(crate::net::new_udp_socket());
-    let result = match process::open_udp(current_process(), handle) {
-        Some(fd) => fd as i64,
-        None => {
-            crate::net::remove_socket(handle);
-            -24
+    match (domain, kind & 0xff) {
+        (2, 2) => {
+            let handle = crate::net::add_socket(crate::net::new_udp_socket());
+            match process::open_udp(current_process(), handle) {
+                Some(fd) => fd as i64,
+                None => {
+                    crate::net::remove_socket(handle);
+                    -24
+                }
+            }
         }
-    };
-    log::debug!("socket -> {}", result);
-    result
+        (2, 1) => {
+            let handle = crate::net::add_tcp_socket(crate::net::new_tcp_socket());
+            match process::open_tcp(current_process(), handle) {
+                Some(fd) => fd as i64,
+                None => {
+                    crate::net::remove_socket(handle);
+                    -24
+                }
+            }
+        }
+        (1, 1) | (1, 2) => {
+            let id = crate::fs::unix::create();
+            if id == 0 {
+                return -24;
+            }
+            match process::open_unix(current_process(), id) {
+                Some(fd) => fd as i64,
+                None => -24,
+            }
+        }
+        _ => EAFNOSUPPORT,
+    }
 }
 
 fn sys_bind(fd: u64, addr: u64, len: u64) -> i64 {
     if len < 8 {
         return -22;
+    }
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        let Some(path) = parse_sockaddr_un(addr, len) else {
+            return -14;
+        };
+        return if crate::fs::unix::bind(unix_id, &path) {
+            0
+        } else {
+            -98
+        };
     }
     let Some(endpoint) = parse_sockaddr(addr) else {
         return -14;
@@ -1113,9 +1155,147 @@ fn sys_bind(fd: u64, addr: u64, len: u64) -> i64 {
     result
 }
 
+fn sys_connect(fd: u64, addr: u64, len: u64) -> i64 {
+    if len < 8 {
+        return -22;
+    }
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        let Some(path) = parse_sockaddr_un(addr, len) else {
+            return -14;
+        };
+        if crate::fs::unix::connect(unix_id, &path).is_none() {
+            return -111;
+        }
+        loop {
+            if crate::fs::unix::connected(unix_id) {
+                return 0;
+            }
+            crate::arch::time::sleep_ticks(1);
+            task::schedule();
+        }
+    }
+    let Some(tcp) = process::tcp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let Some(endpoint) = parse_sockaddr(addr) else {
+        return -14;
+    };
+    let result = crate::net::with_tcp(tcp, |socket, iface| {
+        socket.connect(iface.context(), endpoint, (socket_local_addr(), socket_local_port()))
+    });
+    match result {
+        Some(Ok(())) => loop {
+            let state = crate::net::with_tcp_state(tcp, |socket| Some(socket.state()));
+            match state {
+                Some(TcpState::Established) => return 0,
+                Some(TcpState::Closed | TcpState::TimeWait) => {
+                    log::info!("tcp connect closed");
+                    return -111;
+                }
+                _ => {}
+            }
+            crate::arch::time::sleep_ticks(1);
+            task::schedule();
+        },
+        Some(Err(err)) => {
+            log::info!("tcp connect err {err:?}");
+            -111
+        }
+        _ => -111,
+    }
+}
+
+fn parse_sockaddr_un(addr: u64, len: u64) -> Option<String> {
+    if !user_range(addr, len.min(110)) || len < 3 {
+        return None;
+    }
+    let family = unsafe { (addr as *const u16).read_volatile() };
+    if family != 1 {
+        return None;
+    }
+    let path_bytes = unsafe { slice::from_raw_parts((addr + 2) as *const u8, (len as usize - 2).min(108)) };
+    let end = path_bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(path_bytes.len());
+    let path = core::str::from_utf8(&path_bytes[..end]).ok()?;
+    Some(alloc::string::String::from(path))
+}
+
+fn socket_local_addr() -> smoltcp::wire::IpAddress {
+    smoltcp::wire::IpAddress::Ipv4(smoltcp::wire::Ipv4Address::new(10, 0, 2, 15))
+}
+
+static EPHEMERAL_PORT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn socket_local_port() -> u16 {
+    let offset = EPHEMERAL_PORT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    49152 + (offset % 16384) as u16
+}
+
+fn tcp_send(fd: u64, tcp: smoltcp::iface::SocketHandle, buf: u64, count: u64) -> i64 {
+    let nonblock = process::file_flags_get(current_process(), fd)
+        .map(|f| f & crate::process::O_NONBLOCK != 0)
+        .unwrap_or(false);
+    let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
+    loop {
+        let result = crate::net::with_tcp_state(tcp, |socket| {
+            if !socket.can_send() {
+                return None;
+            }
+            socket.send_slice(bytes).ok().map(|sent| sent as i64)
+        });
+        if let Some(sent) = result {
+            return sent;
+        }
+        if nonblock {
+            return EAGAIN;
+        }
+        crate::arch::time::sleep_ticks(1);
+        task::schedule();
+    }
+}
+
+fn tcp_recv(fd: u64, tcp: smoltcp::iface::SocketHandle, buf: u64, count: u64) -> i64 {
+    let nonblock = process::file_flags_get(current_process(), fd)
+        .map(|f| f & crate::process::O_NONBLOCK != 0)
+        .unwrap_or(false);
+    let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
+    loop {
+        let result = crate::net::with_tcp_state(tcp, |socket| {
+            if socket.can_recv() {
+                let length = socket.recv_slice(bytes).unwrap_or(0);
+                return Some(length as i64);
+            }
+            match socket.state() {
+                TcpState::Closed | TcpState::CloseWait | TcpState::TimeWait => Some(0),
+                _ => None,
+            }
+        });
+        if let Some(value) = result {
+            return value;
+        }
+        if nonblock {
+            return EAGAIN;
+        }
+        crate::arch::time::sleep_ticks(1);
+        task::schedule();
+    }
+}
+
 fn sys_sendto(fd: u64, buf: u64, count: u64, addr: u64, addrlen: u64) -> i64 {
     if !user_range(buf, count) {
         return EFAULT;
+    }
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
+        return crate::fs::unix::write(unix_id, bytes) as i64;
+    }
+    if let Some(tcp) = process::tcp_handle(current_process(), fd) {
+        if addr != 0 && addrlen >= 8 {
+            return -22;
+        }
+        return tcp_send(fd, tcp, buf, count);
     }
     if addrlen < 8 {
         return -22;
@@ -1143,6 +1323,13 @@ fn sys_sendto(fd: u64, buf: u64, count: u64, addr: u64, addrlen: u64) -> i64 {
 fn sys_recvfrom(fd: u64, buf: u64, count: u64, addr: u64, addrlen_ptr: u64) -> i64 {
     if !user_range(buf, count) {
         return EFAULT;
+    }
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
+        return crate::fs::unix::read(unix_id, 0, bytes);
+    }
+    if let Some(tcp) = process::tcp_handle(current_process(), fd) {
+        return tcp_recv(fd, tcp, buf, count);
     }
     let Some(handle) = process::udp_handle(current_process(), fd) else {
         return EBADF;
@@ -1188,6 +1375,242 @@ fn sys_recvfrom(fd: u64, buf: u64, count: u64, addr: u64, addrlen_ptr: u64) -> i
         }
     }
     length as i64
+}
+
+fn sys_listen(fd: u64, _backlog: u64) -> i64 {
+    if process::unix_handle(current_process(), fd).is_some() {
+        return 0;
+    }
+    if process::tcp_handle(current_process(), fd).is_some() {
+        return 0;
+    }
+    EBADF
+}
+
+fn sys_shutdown(fd: u64, _how: u64) -> i64 {
+    if let Some(_unix_id) = process::unix_handle(current_process(), fd) {
+        return 0;
+    }
+    if let Some(tcp) = process::tcp_handle(current_process(), fd) {
+        return match crate::net::with_tcp_state(tcp, |socket| {
+            socket.close();
+            Some(0i64)
+        }) {
+            Some(result) => result,
+            None => EBADF,
+        };
+    }
+    if process::udp_handle(current_process(), fd).is_some() {
+        return 0;
+    }
+    EBADF
+}
+
+fn sys_getsockname(fd: u64, addr: u64, len_ptr: u64) -> i64 {
+    if let Some(_unix_id) = process::unix_handle(current_process(), fd) {
+        return fill_unix_sockaddr(addr, len_ptr);
+    }
+    let Some(tcp) = process::tcp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let endpoint = crate::net::with_tcp_state(tcp, |socket| Some(socket.local_endpoint()))
+        .flatten();
+    fill_inet_sockaddr(addr, len_ptr, endpoint)
+}
+
+fn sys_getpeername(fd: u64, addr: u64, len_ptr: u64) -> i64 {
+    let Some(tcp) = process::tcp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    let endpoint = crate::net::with_tcp_state(tcp, |socket| Some(socket.remote_endpoint()))
+        .flatten();
+    fill_inet_sockaddr(addr, len_ptr, endpoint)
+}
+
+fn fill_inet_sockaddr(
+    addr: u64,
+    len_ptr: u64,
+    endpoint: Option<smoltcp::wire::IpEndpoint>,
+) -> i64 {
+    let Some(endpoint) = endpoint else {
+        return -22;
+    };
+    if !user_range(addr, 16) {
+        return EFAULT;
+    }
+    let ip = match endpoint.addr {
+        smoltcp::wire::IpAddress::Ipv4(v4) => v4.octets(),
+    };
+    let record: [u8; 16] = [
+        2,
+        0,
+        (endpoint.port >> 8) as u8,
+        (endpoint.port & 0xff) as u8,
+        ip[0],
+        ip[1],
+        ip[2],
+        ip[3],
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    unsafe { (addr as *mut u8).copy_from_nonoverlapping(record.as_ptr(), 16) };
+    if len_ptr != 0 && user_range(len_ptr, 4) {
+        unsafe { (len_ptr as *mut u32).write_volatile(16) };
+    }
+    0
+}
+
+fn fill_unix_sockaddr(addr: u64, len_ptr: u64) -> i64 {
+    if !user_range(addr, 4) {
+        return EFAULT;
+    }
+    let record: [u8; 4] = [1, 0, 0, 0];
+    unsafe { (addr as *mut u8).copy_from_nonoverlapping(record.as_ptr(), 4) };
+    if len_ptr != 0 && user_range(len_ptr, 4) {
+        unsafe { (len_ptr as *mut u32).write_volatile(4) };
+    }
+    0
+}
+
+fn sys_accept(fd: u64, addr: u64, len_ptr: u64) -> i64 {
+    sys_accept4(fd, addr, len_ptr, 0)
+}
+
+fn sys_accept4(fd: u64, addr: u64, len_ptr: u64, _flags: u64) -> i64 {
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        loop {
+            let server_id = crate::fs::unix::accepted_count(unix_id);
+            if server_id > 0 {
+                let Some(new_fd) = process::open_unix(current_process(), server_id) else {
+                    return -24;
+                };
+                if addr != 0 {
+                    fill_unix_sockaddr(addr, len_ptr);
+                }
+                return new_fd as i64;
+            }
+            crate::arch::time::sleep_ticks(1);
+            task::schedule();
+        }
+    }
+    let Some(tcp) = process::tcp_handle(current_process(), fd) else {
+        return EBADF;
+    };
+    loop {
+        let established = crate::net::with_tcp_state(tcp, |socket| {
+            Some(socket.state() == TcpState::Established)
+        })
+        .unwrap_or(false);
+        if established {
+            let remote = crate::net::with_tcp_state(tcp, |socket| Some(socket.remote_endpoint()))
+                .flatten();
+            let old_handle = process::tcp_handle(current_process(), fd);
+            let new_fd = process::dup_fd(current_process(), fd);
+            if let Some(new_fd) = new_fd {
+                let fresh = crate::net::add_tcp_socket(crate::net::new_tcp_socket());
+                let _ = crate::net::with_tcp_state(fresh, |socket| {
+                    socket
+                        .listen(smoltcp::wire::IpListenEndpoint { addr: None, port: 12345 })
+                        .ok()
+                });
+                if let Some(old_handle) = old_handle {
+                    crate::net::swap_socket(fd, old_handle, fresh);
+                }
+                if addr != 0 {
+                    fill_inet_sockaddr(addr, len_ptr, remote);
+                }
+                return new_fd as i64;
+            }
+            return -24;
+        }
+        crate::arch::time::sleep_ticks(1);
+        task::schedule();
+    }
+}
+
+fn sys_sendmsg(fd: u64, msghdr: u64) -> i64 {
+    if !user_range(msghdr, 56) {
+        return EFAULT;
+    }
+    let iov_base = unsafe { ((msghdr + 16) as *const u64).read_volatile() };
+    let iov_len = unsafe { ((msghdr + 24) as *const u64).read_volatile() };
+    let control = unsafe { ((msghdr + 32) as *const u64).read_volatile() };
+    let control_len = unsafe { ((msghdr + 40) as *const u64).read_volatile() };
+    if !user_range(iov_base, iov_len) {
+        return EFAULT;
+    }
+    let bytes = unsafe { slice::from_raw_parts(iov_base as *const u8, iov_len as usize) };
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        let written = crate::fs::unix::write(unix_id, bytes);
+        if control != 0 && control_len >= 16 && user_range(control, control_len) {
+            let payload_len = (control_len as usize).saturating_sub(16);
+            let mut fds = Vec::new();
+            for index in 0..(payload_len / 4) {
+                let value =
+                    unsafe { ((control + 16 + index as u64 * 4) as *const u32).read_volatile() };
+                fds.push((current_process(), value));
+            }
+            if !fds.is_empty() {
+                crate::fs::unix::push_fds(unix_id, fds);
+            }
+        }
+        return written as i64;
+    }
+    EBADF
+}
+
+fn sys_recvmsg(fd: u64, msghdr: u64) -> i64 {
+    if !user_range(msghdr, 56) {
+        return EFAULT;
+    }
+    let iov_base = unsafe { ((msghdr + 16) as *const u64).read_volatile() };
+    let iov_len = unsafe { ((msghdr + 24) as *const u64).read_volatile() };
+    let control = unsafe { ((msghdr + 32) as *const u64).read_volatile() };
+    let control_len = unsafe { ((msghdr + 40) as *const u64).read_volatile() };
+    if !user_range(iov_base, iov_len) {
+        return EFAULT;
+    }
+    let bytes = unsafe { slice::from_raw_parts_mut(iov_base as *mut u8, iov_len as usize) };
+    if let Some(unix_id) = process::unix_handle(current_process(), fd) {
+        let count = crate::fs::unix::read(unix_id, 0, bytes);
+        if control != 0 && control_len >= 16 && user_range(control, control_len) {
+            let fds = crate::fs::unix::pop_fds(unix_id);
+            let mut records: Vec<u8> = Vec::new();
+            for (sender, source_fd) in &fds {
+                let Some(source) = process::fd_source_of(*sender, *source_fd as u64) else {
+                    continue;
+                };
+                let Some(new_fd) = process::dup_source_into(current_process(), &source) else {
+                    continue;
+                };
+                records.extend_from_slice(&(new_fd as u32).to_le_bytes());
+            }
+            if !records.is_empty() {
+                let total = (16 + records.len()) as u64;
+                unsafe {
+                    (control as *mut u64).write_volatile(total);
+                    ((control + 8) as *mut u32).write_volatile(1);
+                    ((control + 12) as *mut u32).write_volatile(1);
+                    core::ptr::copy_nonoverlapping(
+                        records.as_ptr(),
+                        (control + 16) as *mut u8,
+                        records.len(),
+                    );
+                    if user_range(msghdr + 48, 8) {
+                        ((msghdr + 48) as *mut u64).write_volatile(total);
+                    }
+                }
+            }
+        }
+        return count;
+    }
+    EBADF
 }
 
 fn sys_getpid() -> i64 {

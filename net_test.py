@@ -33,6 +33,32 @@ def tcp_test():
     print("tcp exchange ok", flush=True)
 
 
+def tcp_outbound_test():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 19713))
+    listener.listen(1)
+    listener.settimeout(60)
+    try:
+        conn, _ = listener.accept()
+    except OSError:
+        fail("tcp outbound accept failed")
+    conn.settimeout(30)
+    expected = b"ping from guest\n"
+    got = b""
+    while len(got) < len(expected):
+        chunk = conn.recv(128)
+        if not chunk:
+            break
+        got += chunk
+    conn.sendall(b"pong to guest\n")
+    conn.close()
+    listener.close()
+    if got != expected:
+        fail(f"tcp outbound payload mismatch: {got!r}")
+    print("tcp outbound ok", flush=True)
+
+
 def udp_test(outbound):
     inbound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     inbound.settimeout(2)
@@ -60,6 +86,7 @@ listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 listener.bind(("0.0.0.0", 12347))
 listener.settimeout(2)
 tcp_test()
+tcp_outbound_test()
 udp_test(listener)
 listener.close()
 print("net test ok", flush=True)

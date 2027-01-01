@@ -22,6 +22,8 @@ pub enum FileSource {
     Epoll(usize),
     Proc(u8),
     Dev(u8),
+    Tcp(smoltcp::iface::SocketHandle),
+    Unix(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -399,6 +401,8 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8], nonblock: bool) 
             buf.len() as i64
         }
         FileSource::Dev(_) => 0,
+        FileSource::Tcp(_) => 0,
+        FileSource::Unix(id) => crate::fs::unix::read(*id, offset, buf),
     }
 }
 
@@ -431,6 +435,8 @@ pub fn write(source: &mut FileSource, offset: usize, buf: &[u8], nonblock: bool)
         FileSource::Dev(1) | FileSource::Dev(2) | FileSource::Dev(3) | FileSource::Dev(4) => {
             buf.len()
         }
+        FileSource::Tcp(_) => 0,
+        FileSource::Unix(id) => crate::fs::unix::write(*id, buf),
         _ => 0,
     }
 }

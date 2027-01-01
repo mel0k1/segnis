@@ -1206,7 +1206,76 @@ threads_join_wait:
     mov $57, %rax
     syscall
     cmp $0, %rax
+    je tcp_child
+tcp_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_tcp
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_tcp
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je unix_child
+unix_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_unix
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_unix
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
     je fault_child
+fail_tcp:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_tcp(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $46, %rdi
+    syscall
+
+fail_unix:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_unix(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $47, %rdi
+    syscall
+
+tcp_child:
+    lea tcppath(%rip), %rdi
+    lea tcpargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $46, %rdi
+    syscall
+
+unix_child:
+    lea unixpath(%rip), %rdi
+    lea unixargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $47, %rdi
+    syscall
+
+fault_parent:
 fault_parent:
     mov $61, %rax
     mov $-1, %rdi
@@ -1269,9 +1338,11 @@ fail_threads_wait:
     lea bad_threads_wait(%rip), %rsi
     mov $17, %rdx
     syscall
-    mov $60, %rax
-    mov $41, %rdi
+    mov $57, %rax
     syscall
+    cmp $0, %rax
+    je tcp_child
+    jmp threads_join_wait
 
 exec_final_exit:
     mov $60, %rax
@@ -1981,6 +2052,20 @@ faultargv:
     .quad 0
 faultpath:
     .asciz "/ext4/FAULT.BIN"
+tcpargv:
+    .quad tcppath
+    .quad 0
+tcppath:
+    .asciz "/ext4/TCP.BIN"
+bad_tcp:
+    .ascii "bad tcp\n"
+unixargv:
+    .quad unixpath
+    .quad 0
+unixpath:
+    .asciz "/ext4/UNIX.BIN"
+bad_unix:
+    .ascii "bad unix\n"
 fault_ok:
     .ascii "fault ok\n"
 bad_fault:

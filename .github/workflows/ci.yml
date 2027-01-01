@@ -54,6 +54,10 @@ jobs:
           debugfs -w -R "write THREADS.BIN THREADS.BIN" ext4.img
           rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes -C link-arg=-lc user/musl_fault.rs -o FAULT.BIN
           debugfs -w -R "write FAULT.BIN FAULT.BIN" ext4.img
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_tcp.rs -o TCP.BIN
+          debugfs -w -R "write TCP.BIN TCP.BIN" ext4.img
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_unix.rs -o UNIX.BIN
+          debugfs -w -R "write UNIX.BIN UNIX.BIN" ext4.img
       - run: make iso
       - name: smoke test
         run: |
@@ -113,6 +117,8 @@ jobs:
           grep -q "segv death ok" serial.log || { echo "segv death marker missing"; exit 1; }
           grep -q "fault ok" serial.log || { echo "fault marker missing"; exit 1; }
           grep -q "threads joined ok" serial.log || { echo "threads joined marker missing"; exit 1; }
+          grep -q "tcp user ok" serial.log || { echo "tcp user marker missing"; exit 1; }
+          grep -q "unix ok" serial.log || { echo "unix marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }

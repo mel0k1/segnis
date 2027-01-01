@@ -759,6 +759,13 @@ pub fn add_vma(handle: usize, start: u64, end: u64, prot: u8) -> bool {
     true
 }
 
+pub fn vma_any_at(handle: usize, virt: u64) -> bool {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    process.vmas[..process.vma_count]
+        .iter()
+        .any(|vma| virt >= vma.start && virt < vma.end)
+}
+
 pub fn vma_writable_at(handle: usize, virt: u64) -> bool {
     let process = unsafe { &*PROCESSES[handle].0.get() };
     process.vmas[..process.vma_count]
@@ -1155,6 +1162,72 @@ pub fn timer_handle(handle: usize, fd: u64) -> Option<usize> {
             vfs::FileSource::Timer(id) => Some(id),
             _ => None,
         },
+        None => None,
+    }
+}
+
+pub fn open_tcp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(OpenFile {
+        source: vfs::FileSource::Tcp(socket),
+        offset: 0,
+        fd_flags: 0,
+        file_flags: 2,
+    });
+    Some(slot as u64)
+}
+
+pub fn tcp_handle(handle: usize, fd: u64) -> Option<smoltcp::iface::SocketHandle> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    match process.fds.get(fd as usize)? {
+        Some(file) => match file.source {
+            vfs::FileSource::Tcp(socket) => Some(socket),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+pub fn open_unix(handle: usize, id: usize) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(OpenFile {
+        source: vfs::FileSource::Unix(id),
+        offset: 0,
+        fd_flags: 0,
+        file_flags: 2,
+    });
+    Some(slot as u64)
+}
+
+pub fn unix_handle(handle: usize, fd: u64) -> Option<usize> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    match process.fds.get(fd as usize)? {
+        Some(file) => match file.source {
+            vfs::FileSource::Unix(id) => Some(id),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+pub fn dup_source_into(target: usize, source: &vfs::FileSource) -> Option<u64> {
+    let process = unsafe { &mut *PROCESSES[target].0.get() };
+    let slot = (0..MAX_FDS).find(|&i| process.fds[i].is_none())?;
+    process.fds[slot] = Some(OpenFile {
+        source: source.clone(),
+        offset: 0,
+        fd_flags: 0,
+        file_flags: 2,
+    });
+    Some(slot as u64)
+}
+
+pub fn fd_source_of(handle: usize, fd: u64) -> Option<vfs::FileSource> {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    match process.fds.get(fd as usize)? {
+        Some(file) => Some(file.source.clone()),
         None => None,
     }
 }
