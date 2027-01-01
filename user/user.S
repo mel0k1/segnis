@@ -983,103 +983,6 @@ time_parent:
     cmp $0x600, %rcx
     jne fail_time
 
-    mov $57, %rax
-    syscall
-    cmp $0, %rax
-    je threads_child
-threads_parent:
-    mov $61, %rax
-    mov $-1, %rdi
-    lea status(%rip), %rsi
-    syscall
-    cmp $0, %rax
-    jle fail_threads
-    mov status(%rip), %rcx
-    cmp $0x600, %rcx
-    jne fail_threads
-    jmp groups_start
-threads_child:
-    lea threadspath(%rip), %rdi
-    lea threadsargv(%rip), %rsi
-    lea muslenv(%rip), %rdx
-    mov $59, %rax
-    syscall
-    mov $60, %rax
-    mov $40, %rdi
-    syscall
-
-fail_threads:
-    mov $1, %rax
-    mov $1, %rdi
-    lea bad_threads(%rip), %rsi
-    mov $12, %rdx
-    syscall
-    mov $60, %rax
-    mov $40, %rdi
-    syscall
-time_child:
-    lea timepath(%rip), %rdi
-    lea timeargv(%rip), %rsi
-    lea muslenv(%rip), %rdx
-    mov $59, %rax
-    syscall
-    mov $60, %rax
-    mov $39, %rdi
-    syscall
-fs_child:
-    lea fspath(%rip), %rdi
-    lea fsargv(%rip), %rsi
-    lea muslenv(%rip), %rdx
-    mov $59, %rax
-    syscall
-    mov $60, %rax
-    mov $33, %rdi
-    syscall
-
-fail_fs:
-    mov $1, %rax
-    mov $1, %rdi
-    lea bad_fs(%rip), %rsi
-    mov $7, %rdx
-    syscall
-    mov $60, %rax
-    mov $34, %rdi
-    syscall
-
-fail_time:
-    mov $1, %rax
-    mov $1, %rdi
-    lea bad_time(%rip), %rsi
-    mov $9, %rdx
-    syscall
-    mov $60, %rax
-    mov $39, %rdi
-    syscall
-musl_child:
-    lea muslpath(%rip), %rdi
-    lea muslargv(%rip), %rsi
-    lea muslenv(%rip), %rdx
-    mov $59, %rax
-    syscall
-    mov $60, %rax
-    mov $26, %rdi
-    syscall
-
-fail_musl:
-    mov $1, %rax
-    mov $1, %rdi
-    lea bad_musl(%rip), %rsi
-    mov $10, %rdx
-    syscall
-    mov $60, %rax
-    mov $27, %rdi
-    syscall
-
-eg_child:
-    mov $231, %rax
-    mov $5, %rdi
-    syscall
-
 groups_start:
     mov $57, %rax
     syscall
@@ -1272,6 +1175,48 @@ exec_parent:
     lea wait_exec_ok(%rip), %rsi
     mov $14, %rdx
     syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je threads_child
+threads_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_threads
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_threads
+    mov $1, %rax
+    mov $1, %rdi
+    lea threads_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    jmp exec_final_exit
+threads_child:
+    lea threadspath(%rip), %rdi
+    lea threadsargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $40, %rdi
+    syscall
+
+fail_threads:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_threads(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    mov $60, %rax
+    mov $40, %rdi
+    syscall
+
+exec_final_exit:
     mov $60, %rax
     xor %rdi, %rdi
     syscall
@@ -1286,6 +1231,111 @@ exec_child:
     mov $13, %rdi
     syscall
 
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je threads_child
+threads_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_threads
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_threads
+    mov $1, %rax
+    mov $1, %rdi
+    lea threads_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    jmp groups_start
+threads_child:
+    lea threadspath(%rip), %rdi
+    lea threadsargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $40, %rdi
+    syscall
+
+fail_threads:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_threads(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    mov $60, %rax
+    mov $40, %rdi
+    syscall
+time_child:
+    lea timepath(%rip), %rdi
+    lea timeargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $39, %rdi
+    syscall
+fs_child:
+    lea fspath(%rip), %rdi
+    lea fsargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $33, %rdi
+    syscall
+
+fail_fs:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_fs(%rip), %rsi
+    mov $7, %rdx
+    syscall
+    mov $60, %rax
+    mov $34, %rdi
+    syscall
+
+fail_time:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_time(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $39, %rdi
+    syscall
+musl_child:
+    lea muslpath(%rip), %rdi
+    lea muslargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $26, %rdi
+    syscall
+
+fail_musl:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_musl(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $27, %rdi
+    syscall
+
+eg_child:
+    mov $231, %rax
+    mov $5, %rdi
+    syscall
+
+    jmp threads_done
+
+threads_done:
 fail_exec:
     mov $1, %rax
     mov $1, %rdi
@@ -1900,6 +1950,8 @@ bad_musl:
 threadsargv:
     .quad threadspath
     .quad 0
+threads_ok:
+    .ascii "threads ok\n"
 threadspath:
     .asciz "/ext4/THREADS.BIN"
 bad_threads:
