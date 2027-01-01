@@ -434,10 +434,6 @@ pub fn udp_readiness(handle: smoltcp::iface::SocketHandle) -> u32 {
     mask
 }
 
-pub fn wake_worker() {
-    crate::task::wake_queue(&NET_WQ);
-}
-
 pub fn worker() -> ! {
     info!("net: worker up, tcp {TCP_PORT} udp {UDP_PORT}");
     let mut last_announce = 0u64;

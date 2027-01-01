@@ -546,34 +546,10 @@ pub fn begin_park(queue: &'static WaitQueue) -> usize {
     })
 }
 
-pub fn cancel_park(queue: &'static WaitQueue, me: usize) {
-    interrupts::without_interrupts(|| {
-        unsafe { task_mut(me).blocked = false };
-        queue.inner.lock().retain(|handle| *handle != me);
-        TIMED.lock().retain(|(_, handle, _)| *handle != me);
-    });
-}
-
 pub fn park_timeout(queue: &'static WaitQueue, me: usize, ticks_limit: u64) {
     interrupts::without_interrupts(|| {
         TIMED.lock().push((queue, me, time::ticks() + ticks_limit));
     });
-    schedule();
-}
-
-pub fn recheck(queue: &'static WaitQueue, me: usize) -> bool {
-    interrupts::without_interrupts(|| {
-        if !unsafe { task_ref(me).blocked } {
-            return true;
-        }
-        unsafe { task_mut(me).blocked = false };
-        queue.inner.lock().retain(|handle| *handle != me);
-        TIMED.lock().retain(|(_, handle, _)| *handle != me);
-        false
-    })
-}
-
-pub fn park(_queue: &'static WaitQueue, _me: usize) {
     schedule();
 }
 
