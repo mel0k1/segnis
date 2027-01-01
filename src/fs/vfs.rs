@@ -402,7 +402,7 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8], nonblock: bool) 
         }
         FileSource::Dev(_) => 0,
         FileSource::Tcp(_) => 0,
-        FileSource::Unix(id) => crate::fs::unix::read(*id, offset, buf),
+        FileSource::Unix(id) => crate::fs::unix::read(*id, offset, buf, nonblock),
     }
 }
 
