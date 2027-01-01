@@ -321,6 +321,7 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
                 return EFAULT;
             }
             task::task_set_fs_base(task::current_handle(), addr);
+            process::set_fs_base(task::current_process(), addr);
             x86_64::registers::model_specific::FsBase::write(VirtAddr::new(addr));
             0
         }
