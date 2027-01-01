@@ -141,19 +141,15 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: юзер-тест читает оба clock'а (clock ok), спит через nanosleep с замером по monotonic (sleep ok), timerfd просыпается (timerfd ok), SIGALRM доходит через setitimer (alarm ok); Rust std::time (user/musl_time.rs) - Instant/Duration/SystemTime работают (time ok) - проверяется CI.
 
-## этап 12 - блокирующий I/O и wait queues
+## этап 12 - блокирующий I/O и wait queues (частично, ядро зелёное)
 
-Сейчас всё спинится: recvfrom возвращает EAGAIN, юзер крутится, wait4 крутится sleep_ticks, futex ждёт yield-циклом. Правильная база:
+- реализовано и проверено: epoll_create1/ctl/wait (291/233/232) с готовностью pipe/timerfd/udp/tty и таймаутом через тики; timerfd поверх таймеров этапа 11; O_NONBLOCK через fcntl F_SETFL; sys_poll валидность дескрипторов; udp_readiness для epoll
+- wait queues: API готов (WaitQueue, begin_park/cancel_park/park_timeout/wake_queue/wake_timed, TIMED-дерлайн в тике), но паркинг через schedule() вскрывает гонку двойного запуска задачи (окно running=None при переключении) - все hot-path вызовы временно откатены на спин/EAGAIN, API ждёт этапа 13
+- разбор по ходу: ядро уже жило с общим per-CPU стеком для syscall-фреймов - паркинг на нём ломал контексты; теперь у каждой задачи свой стек (gs:16 = task_rsp), syscall вход больше не делит стек
+- fixed по ходу: phys_to_virt с неканоническим адресом (VirtAddr::new_truncate), lapic::init перенесён до первого frame::alloc, percpu::current() остался на KernelGsBase
+- критерий этапа 13: перевести pipe/futex/wait4/net-worker на wait queues без гонки (block-wake ok) и поднять idle-CPU до hlt
 
-- wait queues: структура Wq { Mutex<Vec<TaskHandle>> }, wait_on/wake_all; задачи уходят со стека готовности, а не жгут CPU
-- pipe: блокирующее чтение/запись с O_NONBLOCK как исключением
-- tty: блокирующее чтение с IRQ от клавиатуры
-- virtio-blk/net: IRQ-driven завершение запросов вместо поллинга в драйвере
-- wait4 через wait queue родителя, futex через реальные очереди на адресе (hash bucket)
-- select (23), pselect6 (270), ppoll (271), epoll_create1 (291)/ctl (233)/wait (232) поверх wait queues
-- фоллбэки EAGAIN для O_NONBLOCK сохраняются
-
-Критерий: юзер-тест блокируется в read пустого пайпа, второй процесс будит его (block-wake ok); epoll-сервер обслуживает два сокета (epoll ok); idle CPU в qemu падает (в top хоста ядра на всех AP в hlt).
+Критерий частичного этапа: epoll-сервер обслуживает дескрипторы (epoll ok в CI), timerfd/itimer не регрессировали, весь suite зелёный - проверяется CI.
 
 ## этап 13 - нити и разделяемая память
 
