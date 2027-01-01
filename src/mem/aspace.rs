@@ -78,15 +78,20 @@ impl AddressSpace {
         let page = Page::<Size4KiB>::containing_address(virt);
         unsafe {
             match mapper.map_to(page, frame, flags, &mut frame::Adapter) {
-                Ok(flush) => flush.flush(),
+                Ok(flush) => {
+                    flush.flush();
+                    crate::process::relax_parent_flags(virt.as_u64(), flags);
+                }
                 Err(x86_64::structures::paging::mapper::MapToError::PageAlreadyMapped(
                     existing,
                 )) => {
                     log::warn!(
-                        "map_user_page skip {:#x} already {:#x}",
+                        "map_user_page skip {:#x} already {:#x} walk {}",
                         virt,
-                        existing.start_address().as_u64()
+                        existing.start_address().as_u64(),
+                        describe_pte(virt.as_u64())
                     );
+                    crate::process::relax_parent_flags(virt.as_u64(), flags);
                 }
                 Err(error) => panic!("user map {error:?} at {virt:?}"),
             }
