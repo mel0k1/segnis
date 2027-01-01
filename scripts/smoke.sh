@@ -18,7 +18,10 @@ rustc $MUSL user/musl_hello.rs -o /tmp/MUSL.BIN > /tmp/musl.log 2>&1 || { cat /t
 debugfs -w -R "write /tmp/MUSL.BIN MUSL.BIN" /tmp/ext4.img > /dev/null 2>&1
 rustc $MUSL user/musl_fs.rs -o /tmp/FS.BIN > /tmp/fs.log 2>&1 || { cat /tmp/fs.log; exit 1; }
 debugfs -w -R "write /tmp/FS.BIN FS.BIN" /tmp/ext4.img > /dev/null 2>&1
-rustc $MUSL user/musl_time.rs -o /tmp/TIME.BIN > /tmp/time.log 2>&1 || { cat /tmp/time.log; exit 1; }
+VDSO_SO=$(find target/x86_64-unknown-none/release/build -name vdso.so 2>/dev/null | head -1)
+VDSO_OFF_HEX=$(nm -D "$VDSO_SO" 2>/dev/null | awk '$3=="__vdso_clock_gettime"{print $1}' | head -1)
+if [ -z "$VDSO_OFF_HEX" ]; then VDSO_OFF_HEX=1020; fi
+VDSO_CLOCK_OFF=$VDSO_OFF_HEX rustc $MUSL user/musl_time.rs -o /tmp/TIME.BIN > /tmp/time.log 2>&1 || { cat /tmp/time.log; exit 1; }
 debugfs -w -R "write /tmp/TIME.BIN TIME.BIN" /tmp/ext4.img > /dev/null 2>&1
 rustc $MUSL user/musl_threads.rs -o /tmp/THREADS.BIN > /tmp/threads.log 2>&1 || { cat /tmp/threads.log; exit 1; }
 debugfs -w -R "write /tmp/THREADS.BIN THREADS.BIN" /tmp/ext4.img > /dev/null 2>&1
@@ -28,6 +31,14 @@ rustc $MUSL user/musl_tcp.rs -o /tmp/TCP.BIN > /tmp/tcp.log 2>&1 || { cat /tmp/t
 debugfs -w -R "write /tmp/TCP.BIN TCP.BIN" /tmp/ext4.img > /dev/null 2>&1
 rustc $MUSL user/musl_unix.rs -o /tmp/UNIX.BIN > /tmp/unix.log 2>&1 || { cat /tmp/unix.log; exit 1; }
 debugfs -w -R "write /tmp/UNIX.BIN UNIX.BIN" /tmp/ext4.img > /dev/null 2>&1
+cp /tmp/alpine/bin/busybox /tmp/busybox 2>/dev/null || true
+cp /tmp/alpine/lib/ld-musl-x86_64.so.1 /tmp/ld-musl-x86_64.so.1 2>/dev/null || true
+cp /tmp/ld-musl-x86_64.so.1 /tmp/libc.musl-x86_64.so.1 2>/dev/null || true
+printf "mkdir bin\ncd bin\nwrite /tmp/busybox busybox\n" > /tmp/fs1.cmds
+debugfs -w -f /tmp/fs1.cmds /tmp/ext4.img > /dev/null 2>&1
+printf "mkdir lib\ncd lib\nwrite /tmp/ld-musl-x86_64.so.1 ld-musl-x86_64.so.1\nwrite /tmp/libc.musl-x86_64.so.1 libc.musl-x86_64.so.1\n" > /tmp/fs2.cmds
+debugfs -w -f /tmp/fs2.cmds /tmp/ext4.img > /dev/null 2>&1
+ls -la /tmp/alpine/bin/busybox /tmp/alpine/lib/ld-musl-x86_64.so.1 > /dev/null 2>&1 || { echo "alpine files missing"; exit 1; }
 set +e
 timeout 420 qemu-system-x86_64 -L /tmp/qrom -bios /tmp/qrom/bios-256k.bin -M q35 -m 512M -smp 4 \
   -display none -serial file:/tmp/serial.log \
