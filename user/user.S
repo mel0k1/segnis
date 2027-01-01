@@ -982,7 +982,41 @@ time_parent:
     mov status(%rip), %rcx
     cmp $0x600, %rcx
     jne fail_time
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je threads_child
+threads_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_threads
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_threads
     jmp groups_start
+threads_child:
+    lea threadspath(%rip), %rdi
+    lea threadsargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $40, %rdi
+    syscall
+
+fail_threads:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_threads(%rip), %rsi
+    mov $12, %rdx
+    syscall
+    mov $60, %rax
+    mov $40, %rdi
+    syscall
 time_child:
     lea timepath(%rip), %rdi
     lea timeargv(%rip), %rsi
@@ -1863,6 +1897,13 @@ musl_ok:
     .ascii "musl ok\n"
 bad_musl:
     .ascii "bad musl\n"
+threadsargv:
+    .quad threadspath
+    .quad 0
+threadspath:
+    .asciz "/ext4/THREADS.BIN"
+bad_threads:
+    .ascii "bad threads\n"
 timepath:
     .asciz "/ext4/TIME.BIN"
 timeargv:

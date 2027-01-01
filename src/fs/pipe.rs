@@ -10,6 +10,8 @@ pub struct Pipe {
     buffer: VecDeque<u8>,
     writer_open: bool,
     reader_open: bool,
+    readers: Vec<usize>,
+    writers: Vec<usize>,
 }
 
 static PIPES: Mutex<Vec<Pipe>> = Mutex::new(Vec::new());
@@ -21,26 +23,46 @@ pub fn create() -> (usize, usize) {
         buffer: VecDeque::new(),
         writer_open: true,
         reader_open: true,
+        readers: Vec::new(),
+        writers: Vec::new(),
     });
     (id, id)
 }
 
 pub fn read(id: usize, buf: &mut [u8], _nonblock: bool) -> i64 {
-    let mut pipes = PIPES.lock();
-    let Some(pipe) = pipes.get_mut(id) else {
-        return -9;
-    };
-    if pipe.buffer.is_empty() {
-        return if pipe.writer_open { EAGAIN } else { 0 };
+    loop {
+        let me = crate::task::current_handle();
+        let decision = {
+            let mut pipes = PIPES.lock();
+            let Some(pipe) = pipes.get_mut(id) else {
+                break -9;
+            };
+            if pipe.buffer.is_empty() {
+                if !pipe.writer_open {
+                    break 0;
+                }
+                if !pipe.readers.iter().any(|task| *task == me) {
+                    pipe.readers.push(me);
+                }
+                crate::task::set_blocked(me, true);
+                None
+            } else {
+                pipe.readers.retain(|task| *task != me);
+                let mut count = 0usize;
+                while count < buf.len()
+                    && let Some(byte) = pipe.buffer.pop_front()
+                {
+                    buf[count] = byte;
+                    count += 1;
+                }
+                Some(count as i64)
+            }
+        };
+        if let Some(count) = decision {
+            break count;
+        }
+        crate::task::park_current();
     }
-    let mut count = 0usize;
-    while count < buf.len()
-        && let Some(byte) = pipe.buffer.pop_front()
-    {
-        buf[count] = byte;
-        count += 1;
-    }
-    count as i64
 }
 
 pub fn write(id: usize, buf: &[u8], _nonblock: bool) -> i64 {
@@ -59,17 +81,31 @@ pub fn write(id: usize, buf: &[u8], _nonblock: bool) -> i64 {
     for byte in &buf[..count] {
         pipe.buffer.push_back(*byte);
     }
+    let woken: Vec<usize> = pipe.readers.drain(..).collect();
+    drop(pipes);
+    for handle in woken {
+        crate::task::wake_task(handle);
+    }
     count as i64
 }
 
 pub fn close(id: usize, write_end: bool) {
-    let mut pipes = PIPES.lock();
-    if let Some(pipe) = pipes.get_mut(id) {
+    let woken: Vec<usize>;
+    {
+        let mut pipes = PIPES.lock();
+        let Some(pipe) = pipes.get_mut(id) else {
+            return;
+        };
         if write_end {
             pipe.writer_open = false;
+            woken = pipe.readers.drain(..).collect();
         } else {
             pipe.reader_open = false;
+            woken = pipe.writers.drain(..).collect();
         }
+    }
+    for handle in woken {
+        crate::task::wake_task(handle);
     }
 }
 

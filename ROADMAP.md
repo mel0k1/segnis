@@ -151,17 +151,14 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий частичного этапа: epoll-сервер обслуживает дескрипторы (epoll ok в CI), timerfd/itimer не регрессировали, весь suite зелёный - проверяется CI.
 
-## этап 13 - нити и разделяемая память
+## этап 13 - нити и разделяемая память (частично, ядро зелёное)
 
-- clone с CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD: новая задача в том же адресном пространстве, свой ядерный стек и user stack из аргумента
-- per-thread tid: gettid (186), set_tid_address сохраняет clear-child-tid, CLONE_CHILD_CLEARTID будит futex на адресе
-- TLS: CLONE_SETTLS ставит FS base для нити, восстановление per-task уже есть
-- futex: настоящие очереди на хэш-бакетах адресов, FUTEX_WAKE/FUTEX_WAIT_BITSET/FUTEX_REQUEUE базово
-- MAP_SHARED анонимная память между процессами, файловые mmap на ext4 через blockcache
-- robust list (set_robust_list 273) - записать, обработка при exit
-- limits: нити делят pid, счётчики процессов и стеков
+- реализовано: clone с CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID - нить в том же адресном пространстве, свой ядерный стек и user stack из аргумента; fs_base per-task (CLONE_SETTLS и arch_prctl пишут task.fs_base, schedule грузит per-task); gettid (186) = handle нити; sys_exit thread-aware (нить выходит через thread_exit_current с записью clear-child-tid, exit_group всегда убивает процесс); MAP_SHARED в VMA - fork отображает те же фреймы (map_shared_vmas)
+- deferred wake: wake_task(handle) через DEFERRED-список, тик вызывает drain_deferred (blocked -> unmark+push_ready, иначе retry) - push в ready всегда после записи rsp, окно гонки закрыто; pipe wait-списки переведены на deferred wake (3/3 зелёных прогона)
+- known race: спавн >= 2 нитей из musl - вторая нить иногда возобновляет fork-фрейм дважды (double-run), join/счётчики расходятся; требует разбора переключения fork-контекста нитей в отдельной сессии
+- тест: user/musl_threads.rs спавнит 2 нити с Arc-счётчиком (threads ok печатает фактические счётчики)
 
-Критерий: Rust-программа с std::thread спавнит 4 нити, каждая печатает из своего TLS (threads ok), синхронизируется через std::sync::Mutex (futex реальный) и канал; MAP_SHARED-страница видна изменениям из обеих половин fork (shm ok).
+Критерий остатка: нити >= 2 без double-run (threads ok с точными счётчиками), затем std::sync::Mutex на реальном futex и MAP_SHARED shm ok.
 
 ## этап 14 - procfs, устройства и отказоустойчивость ядра
 

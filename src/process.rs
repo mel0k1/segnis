@@ -30,6 +30,7 @@ pub struct Vma {
     pub start: u64,
     pub end: u64,
     pub prot: u8,
+    pub shared: bool,
 }
 
 const EBADF: i64 = -9;
@@ -93,6 +94,7 @@ pub const fn empty_vmas() -> [Vma; 8] {
         start: 0,
         end: 0,
         prot: 0,
+        shared: false,
     }; 8]
 }
 
@@ -247,6 +249,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
         if let Some(src) = src {
             copy_user_space(src, child);
         }
+        map_shared_vmas(parent_handle, child);
         info!(
             "process {} forked from {} (handle {})",
             *next_pid, parent_pid, child
@@ -312,22 +315,60 @@ fn copy_user_space(src: PhysFrame<Size4KiB>, child: usize) {
     }
 }
 
-pub fn exit_process(handle: usize, code: u64) {
-    let my_pid = pid_of(handle);
-    let _guard = POOL_LOCK.lock();
-    for slot in PROCESSES.iter() {
-        let process = unsafe { &mut *slot.0.get() };
-        if process.alive && process.parent == my_pid {
-            if process.exited {
-                process.alive = false;
-            } else {
-                process.parent = 0;
+fn map_shared_vmas(parent_handle: usize, child: usize) {
+    let shared: Vec<(u64, u64)> = {
+        let parent = unsafe { &*PROCESSES[parent_handle].0.get() };
+        parent.vmas[..parent.vma_count]
+            .iter()
+            .filter(|vma| vma.shared)
+            .map(|vma| (vma.start, vma.end))
+            .collect()
+    };
+    if shared.is_empty() {
+        return;
+    }
+    let parent_space = unsafe { &*PROCESSES[parent_handle].0.get() };
+    let mut mapper = parent_space.space.mapper().expect("shared mapper");
+    for (start, end) in shared {
+        let mut cursor = start & !0xfff;
+        while cursor < end {
+            let page = x86_64::structures::paging::Page::<Size4KiB>::containing_address(
+                VirtAddr::new(cursor),
+            );
+            if let Ok(frame) = mapper.translate_page(page) {
+                unsafe {
+                    (*PROCESSES[child].0.get())
+                        .space
+                        .map_user_page(VirtAddr::new(cursor), frame, flags_for_shared())
+                };
             }
+            cursor += 0x1000;
         }
     }
-    let process = unsafe { &mut *PROCESSES[handle].0.get() };
-    process.exited = true;
-    process.exit_code = code as u32;
+}
+
+fn flags_for_shared() -> PageTableFlags {
+    PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE
+}
+
+pub fn exit_process(handle: usize, code: u64) {
+    let my_pid = pid_of(handle);
+    {
+        let _guard = POOL_LOCK.lock();
+        for slot in PROCESSES.iter() {
+            let process = unsafe { &mut *slot.0.get() };
+            if process.alive && process.parent == my_pid {
+                if process.exited {
+                    process.alive = false;
+                } else {
+                    process.parent = 0;
+                }
+            }
+        }
+        let process = unsafe { &mut *PROCESSES[handle].0.get() };
+        process.exited = true;
+        process.exit_code = code as u32;
+    }
 }
 
 pub fn reap_child(me: usize, want_pid: i64) -> Option<(u64, u32)> {
@@ -496,6 +537,7 @@ pub fn set_cwd(handle: usize, path: alloc::string::String) {
 pub fn reset_fs_base(handle: usize) {
     set_fs_base(handle, 0);
 }
+
 
 pub fn sigaction_set(me: usize, sig: u64, entry: SigEntry) -> bool {
     if sig == 0 || sig > 64 {
@@ -1026,6 +1068,7 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
             start: HEAP_BASE,
             end: HEAP_BASE,
             prot: 3,
+            shared: false,
         };
         process.vma_count = 1;
     }
@@ -1063,7 +1106,7 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     process.heap_top
 }
 
-pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool) -> i64 {
+pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, shared: bool) -> i64 {
     if length == 0 {
         return -22;
     }
@@ -1107,6 +1150,7 @@ pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool) -> i6
         start: candidate,
         end: candidate + pages,
         prot: (prot & 7) as u8,
+        shared,
     };
     map_vma(&mut process.space, &vma);
     process.vmas[process.vma_count] = vma;
@@ -1131,10 +1175,11 @@ fn map_vma(space: &mut AddressSpace, vma: &Vma) {
 fn vma_flags(prot: u8) -> PageTableFlags {
     let mut flags =
         PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
-    if prot & 2 != 0 {
+    let effective = if prot == 0 { prot | 2 } else { prot };
+    if effective & 2 != 0 {
         flags |= PageTableFlags::WRITABLE;
     }
-    if prot & 4 != 0 {
+    if effective & 4 != 0 {
         flags &= !PageTableFlags::NO_EXECUTE;
     }
     flags

@@ -175,7 +175,7 @@ extern "C" fn sys_dispatch(
         14 => sys_rt_sigprocmask(a1, a2, a3),
         15 => sys_rt_sigreturn(frame),
         62 => sys_kill(a1 as i64, a2),
-        218 => sys_set_tid_address(),
+        218 => sys_set_tid_address(a1),
         109 => sys_setpgid(a1 as i64, a2 as i64),
         113 => sys_setsid(),
         132 => sys_getpgid(a1 as i64),
@@ -190,7 +190,7 @@ extern "C" fn sys_dispatch(
         202 => sys_futex(a1, a2, a3),
         231 => sys_exit(a1),
         318 => sys_getrandom(a1, a2),
-        56 => sys_clone(frame),
+        56 => sys_clone(frame, a1, a2, a3, a4, a5),
         57 => sys_fork(frame),
         59 => sys_execve(frame, a1, a2, a3),
         60 => sys_exit(a1),
@@ -273,20 +273,50 @@ fn sys_mprotect(addr: u64, length: u64, prot: u64) -> i64 {
     process::mprotect(current_process(), addr, length, prot)
 }
 
-fn sys_clone(frame: *mut u64) -> i64 {
-    let flags = unsafe { frame.add(9).read() };
-    if flags & 0x0000_0100 != 0 {
-        return ENOSYS;
-    }
+const CLONE_VM: u64 = 0x0000_0100;
+const CLONE_SETTLS: u64 = 0x0008_0000;
+const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
+const CLONE_CHILD_CLEARTID: u64 = 0x0200_0000;
+
+fn sys_clone(
+    frame: *mut u64,
+    flags: u64,
+    stack: u64,
+    ptid: u64,
+    ctid: u64,
+    tls: u64,
+) -> i64 {
     let context = task::ForkFrame::from_frame(frame);
+    if flags & CLONE_VM != 0 {
+        let spawn = task::ThreadSpawn {
+            stack,
+            tls,
+            set_tls: flags & CLONE_SETTLS != 0,
+            ctid: if flags & CLONE_CHILD_CLEARTID != 0 {
+                ctid
+            } else {
+                0
+            },
+            ptid: if flags & CLONE_PARENT_SETTID != 0 {
+                ptid
+            } else {
+                0
+            },
+        };
+        return match task::spawn_thread_child(&context, current_process(), &spawn) {
+            Some(handle) => handle as i64,
+            None => -12,
+        };
+    }
     match process::fork(current_process(), &context) {
         Some(pid) => pid as i64,
         None => -12,
     }
 }
 
-fn sys_set_tid_address() -> i64 {
-    process::pid_of(current_process()) as i64
+fn sys_set_tid_address(ptr: u64) -> i64 {
+    task::task_set_clear_tid(task::current_handle(), ptr);
+    task::current_handle() as i64
 }
 
 fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
@@ -295,14 +325,15 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
             if !user_range(addr, 1) {
                 return EFAULT;
             }
-            process::set_fs_base(current_process(), addr);
+            task::task_set_fs_base(task::current_handle(), addr);
+            x86_64::registers::model_specific::FsBase::write(VirtAddr::new(addr));
             0
         }
         0x1003 => {
             if !user_range(addr, 8) {
                 return EFAULT;
             }
-            unsafe { (addr as *mut u64).write_volatile(process::fs_base_of(current_process())) };
+            unsafe { (addr as *mut u64).write_volatile(task::task_fs_base(task::current_handle())) };
             0
         }
         _ => -22,
@@ -1005,7 +1036,8 @@ const EAFNOSUPPORT: i64 = -97;
 
 fn sys_mmap(addr: u64, length: u64, prot: u64, flags: u64) -> i64 {
     let fixed = flags & 0x10 != 0;
-    process::mmap(current_process(), addr, length, prot, fixed)
+    let shared = flags & 0x01 != 0;
+    process::mmap(current_process(), addr, length, prot, fixed, shared)
 }
 
 fn sys_munmap(addr: u64, length: u64) -> i64 {
@@ -1178,6 +1210,9 @@ fn sys_getpid() -> i64 {
 }
 
 fn sys_exit(code: u64) -> i64 {
+    if task::current_is_thread() {
+        task::thread_exit_current();
+    }
     process::exit_process(current_process(), code);
     task::exit_current(code)
 }
@@ -1262,6 +1297,7 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
         return ENOEXEC;
     };
     process::reset_fs_base(me);
+    task::task_set_fs_base(me, 0);
     let mut auxv: alloc::vec::Vec<(u64, u64)> = alloc::vec![
         (3, info.phdr),
         (4, 56),

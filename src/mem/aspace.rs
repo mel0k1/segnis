@@ -84,3 +84,43 @@ impl AddressSpace {
         }
     }
 }
+
+pub fn describe_pte(virt: u64) -> alloc::string::String {
+    let pml4_index = (virt >> 39) & 0x1ff;
+    let pdpt_index = (virt >> 30) & 0x1ff;
+    let pd_index = (virt >> 21) & 0x1ff;
+    let pt_index = (virt >> 12) & 0x1ff;
+    let hhdm = crate::mem::paging::hhdm_offset();
+    unsafe {
+        let cr3 = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+        let pml4_table = (hhdm + cr3) as *const u64;
+        let pml4_entry = *pml4_table.add(pml4_index as usize);
+        if pml4_entry & 1 == 0 {
+            return alloc::format!("pml4 not present for {:#x}", virt);
+        }
+        let pdpt_table = (hhdm + (pml4_entry & 0x000f_ffff_ffff_f000)) as *const u64;
+        let pdpt_entry = *pdpt_table.add(pdpt_index as usize);
+        if pdpt_entry & 1 == 0 {
+            return alloc::format!("pdpt not present for {:#x}", virt);
+        }
+        let pd_table = (hhdm + (pdpt_entry & 0x000f_ffff_ffff_f000)) as *const u64;
+        let pd_entry = *pd_table.add(pd_index as usize);
+        if pd_entry & 1 == 0 {
+            return alloc::format!("pd not present for {:#x}", virt);
+        }
+        if pd_entry & 0x80 != 0 {
+            return alloc::format!("1G page for {:#x} flags {:#x}", virt, pd_entry & 0xfff);
+        }
+        let pt_table = (hhdm + (pd_entry & 0x000f_ffff_ffff_f000)) as *const u64;
+        let pt_entry = *pt_table.add(pt_index as usize);
+        alloc::format!(
+            "pte for {:#x}: {:#x} (present {} writable {} user {} nx {})",
+            virt,
+            pt_entry,
+            pt_entry & 1 != 0,
+            pt_entry & 2 != 0,
+            pt_entry & 4 != 0,
+            pt_entry & 0x8000_0000_0000_0000 != 0
+        )
+    }
+}

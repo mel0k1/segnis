@@ -8,12 +8,13 @@ use alloc::vec::Vec;
 use log::info;
 use spin::Mutex;
 use x86_64::VirtAddr;
+use x86_64::structures::paging::Translate;
 use x86_64::instructions::interrupts;
 
 use crate::arch::{gdt, lapic, percpu, time};
 use crate::process;
 
-const MAX_TASKS: usize = 32;
+const MAX_TASKS: usize = 64;
 const STACK_SIZE: usize = 32 * 1024;
 const NO_TASK: u64 = u64::MAX;
 
@@ -70,6 +71,7 @@ unsafe extern "C" {
     fn _fork_entry();
 }
 
+#[derive(Clone)]
 pub struct ForkFrame {
     pub rip: u64,
     pub cs: u64,
@@ -127,6 +129,9 @@ struct Task {
     user_rip: u64,
     user_rsp: u64,
     process: usize,
+    thread: bool,
+    clear_tid: u64,
+    fs_base: u64,
 }
 
 struct PoolCell(UnsafeCell<[Option<Task>; MAX_TASKS]>);
@@ -157,6 +162,51 @@ pub fn spawn_idle(cpu: usize) -> bool {
 pub fn current_task_stack() -> Option<usize> {
     let me = percpu::current().sched.running?;
     Some(unsafe { task_ref(me).stack } as usize)
+}
+
+pub fn task_is_thread(handle: usize) -> bool {
+    unsafe { task_ref(handle).thread }
+}
+
+pub fn current_is_thread() -> bool {
+    let me = percpu::current().sched.running.expect("thread check");
+    unsafe { task_ref(me).thread }
+}
+
+pub fn task_clear_tid(handle: usize) -> u64 {
+    unsafe { task_ref(handle).clear_tid }
+}
+
+pub fn task_set_clear_tid(handle: usize, ptr: u64) {
+    unsafe { task_mut(handle).clear_tid = ptr };
+}
+
+pub fn task_fs_base(handle: usize) -> u64 {
+    unsafe { task_ref(handle).fs_base }
+}
+
+pub fn task_set_fs_base(handle: usize, base: u64) {
+    unsafe { task_mut(handle).fs_base = base };
+}
+
+pub fn thread_exit_current() -> ! {
+    let handle = percpu::current().sched.running.expect("thread exit handle");
+    let clear = task_clear_tid(handle);
+    if clear != 0 {
+        let proc_handle = unsafe { task_ref(handle).process };
+        let space = process::space_of(proc_handle);
+        let mut mapper = space.mapper().expect("clear tid mapper");
+        if let Some(physical) = mapper.translate_addr(VirtAddr::new(clear)) {
+            let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u32;
+            unsafe { target.write_volatile(0) };
+        }
+    }
+    unsafe { task_mut(handle).finished = true };
+    DEFERRED.lock().retain(|parked| *parked != handle);
+    schedule();
+    loop {
+        unsafe { asm!("hlt") }
+    }
 }
 
 pub fn idle_entry() -> ! {
@@ -265,6 +315,9 @@ fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64, process: usize) 
                 user_rip,
                 user_rsp,
                 process,
+                thread: false,
+                clear_tid: 0,
+                fs_base: process::fs_base_of(process),
             });
             Some(handle)
         }
@@ -283,6 +336,9 @@ pub fn init() {
             user_rip: 0,
             user_rsp: 0,
             process: process::KERNEL_PROCESS,
+            thread: false,
+            clear_tid: 0,
+            fs_base: 0,
         });
     }
     percpu::by_cpu(0).sched.running = Some(0);
@@ -323,6 +379,41 @@ pub fn spawn_fork_child(context: &ForkFrame, process: usize) -> bool {
     launch(handle)
 }
 
+pub struct ThreadSpawn {
+    pub stack: u64,
+    pub tls: u64,
+    pub set_tls: bool,
+    pub ctid: u64,
+    pub ptid: u64,
+}
+
+pub fn spawn_thread_child(context: &ForkFrame, process: usize, spawn: &ThreadSpawn) -> Option<usize> {
+    let mut thread_context = context.clone();
+    thread_context.rsp = spawn.stack;
+    let handle = alloc_with_stack(
+        |stack_top| unsafe { build_fork_stack(&thread_context, stack_top) },
+        process,
+    )?;
+    unsafe {
+        task_mut(handle).thread = true;
+        task_mut(handle).clear_tid = spawn.ctid;
+        if spawn.set_tls {
+            task_mut(handle).fs_base = spawn.tls;
+        }
+    }
+    if spawn.ptid != 0 {
+        let proc_handle = unsafe { task_ref(handle).process };
+        let space = process::space_of(proc_handle);
+        let mut mapper = space.mapper().expect("ptid mapper");
+        if let Some(physical) = mapper.translate_addr(VirtAddr::new(spawn.ptid)) {
+            let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u32;
+            unsafe { target.write_volatile(handle as u32) };
+        }
+    }
+    launch(handle);
+    Some(handle)
+}
+
 fn alloc_with_stack(build: impl FnOnce(*mut u8) -> u64, process: usize) -> Option<usize> {
     interrupts::without_interrupts(|| {
         let _guard = POOL_LOCK.lock();
@@ -340,6 +431,9 @@ fn alloc_with_stack(build: impl FnOnce(*mut u8) -> u64, process: usize) -> Optio
                 user_rip: 0,
                 user_rsp: 0,
                 process,
+                thread: false,
+                clear_tid: 0,
+                fs_base: process::fs_base_of(process),
             });
             Some(handle)
         }
@@ -476,9 +570,7 @@ pub fn schedule() {
         }
         let next_process = task_ref(next).process;
         process::activate(next_process);
-        x86_64::registers::model_specific::FsBase::write(VirtAddr::new(process::fs_base_of(
-            next_process,
-        )));
+        x86_64::registers::model_specific::FsBase::write(VirtAddr::new(task_fs_base(next)));
         cpu.process = next_process;
         let next_rsp = task_ref(next).rsp;
         let next_stack = task_ref(next).stack;
@@ -556,6 +648,49 @@ pub fn park_timeout(queue: &'static WaitQueue, me: usize, ticks_limit: u64) {
         TIMED.lock().push((queue, me, time::ticks() + ticks_limit));
     });
     schedule();
+}
+
+static DEFERRED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+pub fn current_handle() -> usize {
+    percpu::current().sched.running.expect("task handle")
+}
+
+pub fn set_blocked(handle: usize, blocked: bool) {
+    unsafe { task_mut(handle).blocked = blocked };
+}
+
+pub fn park_current() {
+    schedule();
+}
+
+pub fn wake_task(handle: usize) {
+    let mut deferred = DEFERRED.lock();
+    if !deferred.contains(&handle) {
+        deferred.push(handle);
+    }
+}
+
+pub fn drain_deferred() {
+    let due: Vec<usize> = DEFERRED.lock().drain(..).collect();
+    for handle in due {
+        let (finished, blocked) = unsafe {
+            let base = POOL.0.get() as *mut Option<Task>;
+            match (*base.add(handle)).as_ref() {
+                Some(task) => (task.finished, task.blocked),
+                None => continue,
+            }
+        };
+        if finished {
+            continue;
+        }
+        if blocked {
+            unsafe { task_mut(handle).blocked = false };
+            push_ready(handle);
+        } else {
+            DEFERRED.lock().push(handle);
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -685,6 +820,7 @@ pub fn exit_current(code: u64) -> ! {
     let handle = percpu::current().sched.running.expect("exit task handle");
     unsafe { task_mut(handle).finished = true };
     TIMED.lock().retain(|(_, parked, _)| *parked != handle);
+    DEFERRED.lock().retain(|parked| *parked != handle);
     schedule();
     loop {
         unsafe { asm!("hlt") }

@@ -105,16 +105,10 @@ extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: P
         cpu.kernel_rsp,
         cpu.sched.running,
     );
-    if frame.code_segment.0 == 8 {
+    if frame.code_segment.0 & 3 == 3 {
         error!(
-            "kgsb {:#x} cr3 {:#x} task_rsp {:#x} stack {:?}",
-            x86_64::registers::model_specific::KernelGsBase::read().as_u64(),
-            x86_64::registers::control::Cr3::read()
-                .0
-                .start_address()
-                .as_u64(),
-            crate::arch::percpu::current().task_rsp,
-            crate::task::current_task_stack(),
+            "user fault pte {}",
+            crate::mem::aspace::describe_pte(address)
         );
     }
     qemu_exit(0);
@@ -137,6 +131,7 @@ extern "x86-interrupt" fn pit_timer_handler(_frame: InterruptStackFrame) {
 
 extern "x86-interrupt" fn lapic_timer_handler(_frame: InterruptStackFrame) {
     time::tick();
+    task::drain_deferred();
     task::wake_timed();
     lapic::end_of_interrupt();
     task::schedule();
