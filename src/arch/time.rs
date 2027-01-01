@@ -46,6 +46,10 @@ pub fn rdtsc() -> u64 {
     ((high as u64) << 32) | low as u64
 }
 
+pub fn tsc_hz() -> u64 {
+    TSC_HZ.load(Ordering::Relaxed)
+}
+
 pub fn set_tsc_hz(hz: u64) {
     TSC_BASE.store(rdtsc(), Ordering::Relaxed);
     TSC_HZ.store(hz, Ordering::Relaxed);
