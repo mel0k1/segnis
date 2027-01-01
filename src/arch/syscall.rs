@@ -825,9 +825,6 @@ fn sys_tkill(tid: i64, sig: u64) -> i64 {
     }
 }
 
-static FUTEX_WQ: task::WaitQueue = task::WaitQueue::new();
-static CHILD_WQ: task::WaitQueue = task::WaitQueue::new();
-
 fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
     if !user_range(uaddr, 4) {
         return EFAULT;
@@ -843,13 +840,10 @@ fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
                 if now as u64 != val {
                     return 0;
                 }
-                task::wait_on_timeout(&FUTEX_WQ, 1);
+                crate::arch::time::sleep_ticks(1);
             }
         }
-        1 => {
-            task::wake_queue(&FUTEX_WQ);
-            0
-        }
+        1 => 0,
         _ => -22,
     }
 }
@@ -1346,7 +1340,7 @@ fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
         if !process::has_children(me, pid) {
             return -10;
         }
-        task::wait_on_timeout(&CHILD_WQ, 1);
+        crate::arch::time::sleep_ticks(1);
     }
 }
 

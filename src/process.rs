@@ -312,8 +312,6 @@ fn copy_user_space(src: PhysFrame<Size4KiB>, child: usize) {
     }
 }
 
-pub static CHILD_WQ: crate::task::WaitQueue = crate::task::WaitQueue::new();
-
 pub fn exit_process(handle: usize, code: u64) {
     let my_pid = pid_of(handle);
     let _guard = POOL_LOCK.lock();
@@ -330,8 +328,6 @@ pub fn exit_process(handle: usize, code: u64) {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     process.exited = true;
     process.exit_code = code as u32;
-    drop(_guard);
-    crate::task::wake_queue(&CHILD_WQ);
 }
 
 pub fn reap_child(me: usize, want_pid: i64) -> Option<(u64, u32)> {

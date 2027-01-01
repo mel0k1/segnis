@@ -13,6 +13,7 @@ pub struct Epoll {
 }
 
 static EPOLLS: Mutex<Vec<Epoll>> = Mutex::new(Vec::new());
+#[allow(dead_code)]
 pub static EPOLL_WQ: task::WaitQueue = task::WaitQueue::new();
 
 pub fn create() -> usize {
@@ -133,7 +134,7 @@ pub fn wait(id: usize, handle: usize, buf: u64, max: u64, timeout_ms: i64) -> i6
         if timeout_ms == 0 || crate::arch::time::ticks() >= deadline_tick {
             return 0;
         }
-        task::wait_on_timeout(&EPOLL_WQ, 1);
+        crate::arch::time::sleep_ticks(1);
     }
 }
 

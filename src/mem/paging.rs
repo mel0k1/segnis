@@ -18,7 +18,8 @@ pub fn init(offset: u64) -> OffsetPageTable<'static> {
 }
 
 pub fn phys_to_virt(address: PhysAddr) -> VirtAddr {
-    VirtAddr::new(HHDM.load(Ordering::Relaxed) + address.as_u64())
+    let virt = VirtAddr::new(HHDM.load(Ordering::Relaxed)).as_u64() + address.as_u64();
+    VirtAddr::new_truncate(virt)
 }
 
 pub fn translate(mapper: &OffsetPageTable, address: VirtAddr) -> Option<PhysAddr> {

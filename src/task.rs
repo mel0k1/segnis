@@ -523,10 +523,12 @@ fn idle_handle_of_exists(handle: usize) -> bool {
     IDLE_HANDLES.lock().iter().any(|(_, idle)| *idle == handle)
 }
 
+#[allow(dead_code)]
 pub struct WaitQueue {
     inner: Mutex<Vec<usize>>,
 }
 
+#[allow(dead_code)]
 impl WaitQueue {
     pub const fn new() -> Self {
         Self {
@@ -535,8 +537,10 @@ impl WaitQueue {
     }
 }
 
+#[allow(dead_code)]
 static TIMED: Mutex<Vec<(&'static WaitQueue, usize, u64)>> = Mutex::new(Vec::new());
 
+#[allow(dead_code)]
 pub fn begin_park(queue: &'static WaitQueue) -> usize {
     interrupts::without_interrupts(|| {
         let me = percpu::current().sched.running.expect("wait without task");
@@ -546,6 +550,7 @@ pub fn begin_park(queue: &'static WaitQueue) -> usize {
     })
 }
 
+#[allow(dead_code)]
 pub fn park_timeout(queue: &'static WaitQueue, me: usize, ticks_limit: u64) {
     interrupts::without_interrupts(|| {
         TIMED.lock().push((queue, me, time::ticks() + ticks_limit));
@@ -553,6 +558,7 @@ pub fn park_timeout(queue: &'static WaitQueue, me: usize, ticks_limit: u64) {
     schedule();
 }
 
+#[allow(dead_code)]
 pub fn wait_on(queue: &'static WaitQueue) {
     interrupts::without_interrupts(|| {
         let me = percpu::current().sched.running.expect("wait without task");
@@ -562,11 +568,13 @@ pub fn wait_on(queue: &'static WaitQueue) {
     schedule();
 }
 
+#[allow(dead_code)]
 pub fn wait_on_timeout(queue: &'static WaitQueue, ticks_limit: u64) {
     let me = begin_park(queue);
     park_timeout(queue, me, ticks_limit);
 }
 
+#[allow(dead_code)]
 pub fn wake_timed() {
     let now = time::ticks();
     let due: Vec<(&'static WaitQueue, usize)> = interrupts::without_interrupts(|| {
@@ -597,6 +605,7 @@ fn is_current_on_any_cpu(handle: usize) -> bool {
     false
 }
 
+#[allow(dead_code)]
 pub fn wake_queue(queue: &'static WaitQueue) {
     let mut woken: Vec<usize> = Vec::new();
     let mut keep: Vec<usize> = Vec::new();
