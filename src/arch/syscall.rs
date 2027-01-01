@@ -578,6 +578,8 @@ fn read_timespec(buf: u64) -> Option<(u64, u64)> {
     }
 }
 
+static VDSO_REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 fn sys_clock_gettime(clk: u64, buf: u64) -> i64 {
     const EINVAL: i64 = -22;
     let (sec, nsec) = match clk {
@@ -595,6 +597,10 @@ fn sys_clock_gettime(clk: u64, buf: u64) -> i64 {
         _ => return EINVAL,
     };
     if write_timespec(buf, sec, nsec) {
+        let calls = crate::arch::vdso::vdso_calls(current_process());
+        if calls > 0 && !VDSO_REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            log::info!("vdso ok, {} vdsoclock calls", calls);
+        }
         0
     } else {
         EFAULT
@@ -1650,57 +1656,10 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
     let Some(source) = crate::fs::vfs::open(&path, false) else {
         return -2;
     };
-    let mut bytes = alloc::vec::Vec::new();
-    match &source {
-        crate::fs::vfs::FileSource::Initfs(index) => {
-            bytes.extend_from_slice(crate::fs::initfs::data(*index));
-        }
-        crate::fs::vfs::FileSource::Fat {
-            cluster,
-            size,
-            dir_lba,
-            dir_slot,
-        } => {
-            let file = crate::fs::fat::File {
-                cluster: *cluster,
-                size: *size,
-                dir_lba: *dir_lba,
-                dir_slot: *dir_slot,
-            };
-            let mut offset = 0usize;
-            loop {
-                let mut chunk = [0u8; 512];
-                let count = crate::fs::fat::read(&file, offset, &mut chunk);
-                if count == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&chunk[..count]);
-                offset += count;
-            }
-        }
-        crate::fs::vfs::FileSource::Ext4(path) => {
-            let Some(total) = crate::fs::ext4::size(path) else {
-                return ENOEXEC;
-            };
-            let mut offset = 0u64;
-            while offset < total {
-                let chunk_start = offset as usize;
-                bytes.resize(chunk_start + 16384, 0);
-                let slice = &mut bytes[chunk_start..];
-                let count = crate::fs::ext4::read(path, offset, slice);
-                if count == 0 {
-                    bytes.truncate(chunk_start);
-                    break;
-                }
-                bytes.truncate(chunk_start + count);
-                offset += count as u64;
-            }
-        }
-        _ => return ENOEXEC,
-    }
-    if bytes.is_empty() {
-        return ENOEXEC;
-    }
+    let bytes = match read_image_source(&source) {
+        Some(bytes) => bytes,
+        None => return ENOEXEC,
+    };
     let args = match read_user_args(argv_ptr) {
         Ok(args) => args,
         Err(errno) => return errno,
@@ -1719,8 +1678,7 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
     let Some(info) = crate::user::load(&bytes, me) else {
         return ENOEXEC;
     };
-    process::reset_fs_base(me);
-    task::task_set_fs_base(me, 0);
+    let mut entry = info.entry;
     let mut auxv: alloc::vec::Vec<(u64, u64)> = alloc::vec![
         (3, info.phdr),
         (4, 56),
@@ -1735,6 +1693,27 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
         (17, 100),
         (23, 0),
     ];
+    if let Some(vdso_base) = crate::arch::vdso::map_vdso(me) {
+        auxv.push((33, vdso_base));
+    }
+    if let Some(interp_path) = info.interp.clone() {
+        let Some(interp_bytes) = read_image_file(&interp_path) else {
+            return ENOEXEC;
+        };
+        let Some(interp_info) = crate::user::load_interp(&interp_bytes, me) else {
+            return ENOEXEC;
+        };
+        auxv.insert(0, (7, interp_info.base));
+        entry = interp_info.entry;
+        log::info!(
+            "interp {} loaded at {:#x} entry {:#x}",
+            interp_path,
+            interp_info.base,
+            interp_info.entry
+        );
+    }
+    process::reset_fs_base(me);
+    task::task_set_fs_base(me, 0);
     if info.phdr == 0 {
         auxv.retain(|(key, _)| *key != 3 && *key != 4 && *key != 5);
     }
@@ -1744,10 +1723,38 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
     process::set_exec_info(me, &path, &cmdline);
     unsafe {
         frame.add(12).write(0);
-        frame.add(14).write(info.entry);
+        frame.add(14).write(entry);
         frame.add(17).write(new_rsp);
     }
     0
+}
+
+fn read_image_source(source: &crate::fs::vfs::FileSource) -> Option<alloc::vec::Vec<u8>> {
+    let total = crate::fs::vfs::size(source)?;
+    let mut bytes = alloc::vec::Vec::new();
+    let mut offset = 0u64;
+    while offset < total {
+        let chunk_start = offset as usize;
+        bytes.resize(chunk_start + 16384, 0);
+        let slice = &mut bytes[chunk_start..];
+        let count = crate::fs::vfs::read(source, offset as usize, slice, false);
+        if count == 0 {
+            bytes.truncate(chunk_start);
+            break;
+        }
+        bytes.truncate(chunk_start + count as usize);
+        offset += count as u64;
+    }
+    if bytes.is_empty() { None } else { Some(bytes) }
+}
+
+fn read_image_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+    let mut source = crate::fs::vfs::open(path, false);
+    if source.is_none() {
+        source = crate::fs::vfs::open(&alloc::format!("/ext4{}", path), false);
+    }
+    let source = source?;
+    read_image_source(&source)
 }
 
 fn read_user_args(argv_ptr: u64) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, i64> {
