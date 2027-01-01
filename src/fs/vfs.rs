@@ -19,6 +19,7 @@ pub enum FileSource {
     PipeWrite(usize),
     Dir(String),
     Timer(usize),
+    Epoll(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -274,7 +275,7 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
     }
 }
 
-pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> i64 {
+pub fn read(source: &FileSource, offset: usize, buf: &mut [u8], nonblock: bool) -> i64 {
     match source {
         FileSource::Initfs(index) => initfs::read(*index, offset, buf) as i64,
         FileSource::Fat {
@@ -296,12 +297,13 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8]) -> i64 {
         FileSource::Dir(_) => 0,
         FileSource::Timer(id) => timerfd::read(*id, buf),
         FileSource::Ext4(path) => ext4::read(path, offset as u64, buf) as i64,
-        FileSource::PipeRead(id) => pipe::read(*id, buf),
+        FileSource::PipeRead(id) => pipe::read(*id, buf, nonblock),
+        FileSource::Epoll(_) => 0,
         FileSource::PipeWrite(_) => 0,
     }
 }
 
-pub fn write(source: &mut FileSource, offset: usize, buf: &[u8]) -> usize {
+pub fn write(source: &mut FileSource, offset: usize, buf: &[u8], nonblock: bool) -> usize {
     match source {
         FileSource::Tty => {
             crate::tty::write_bytes(buf);
@@ -326,7 +328,7 @@ pub fn write(source: &mut FileSource, offset: usize, buf: &[u8]) -> usize {
             written
         }
         FileSource::Ext4(path) => ext4::write(path, offset as u64, buf),
-        FileSource::PipeWrite(id) => pipe::write(*id, buf).max(0) as usize,
+        FileSource::PipeWrite(id) => pipe::write(*id, buf, nonblock).max(0) as usize,
         _ => 0,
     }
 }

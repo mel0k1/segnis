@@ -25,6 +25,7 @@ impl SchedSlots {
 pub struct PerCpu {
     pub user_rsp: u64,
     pub kernel_rsp: u64,
+    pub task_rsp: u64,
     pub id: usize,
     pub lapic_id: u32,
     pub online: bool,
@@ -39,6 +40,7 @@ impl PerCpu {
         Self {
             user_rsp: 0,
             kernel_rsp: 0,
+            task_rsp: 0,
             id: 0,
             lapic_id: 0,
             online: false,
@@ -66,6 +68,7 @@ pub fn setup(cpu: usize, lapic_id: u32) -> bool {
     let percpu = by_cpu(cpu);
     percpu.kernel_stack = stack;
     percpu.kernel_rsp = unsafe { stack.add(KERNEL_STACK_SIZE) } as u64;
+    percpu.task_rsp = percpu.kernel_rsp;
     percpu.id = cpu;
     percpu.lapic_id = lapic_id;
     true

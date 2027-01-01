@@ -189,6 +189,11 @@ pub fn push_input(byte: u8) {
     INPUT.lock().push(byte);
 }
 
+pub fn has_input() -> bool {
+    let input = INPUT.lock();
+    input.read_index != input.write_index
+}
+
 pub fn read(buf: &mut [u8]) -> usize {
     let mut input = INPUT.lock();
     let mut count = 0usize;

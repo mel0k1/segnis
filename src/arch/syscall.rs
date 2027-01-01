@@ -20,7 +20,7 @@ core::arch::global_asm!(
     ".globl _sys_entry",
     "_sys_entry:",
     "mov gs:0, rsp",
-    "mov rsp, gs:8",
+    "mov rsp, gs:16",
     "push rcx",
     "push 0x1b",
     "mov rcx, gs:0",
@@ -131,6 +131,9 @@ extern "C" fn sys_dispatch(
         96 => sys_gettimeofday(a1, a2),
         201 => sys_time(a1),
         228 => sys_clock_gettime(a1, a2),
+        232 => sys_epoll_wait(a1, a2, a3, a4 as i64),
+        233 => sys_epoll_ctl(a1, a2, a3, a4),
+        291 => sys_epoll_create1(a1),
         230 => sys_clock_nanosleep(a1, a2, a3, a4),
         79 => sys_getcwd(a1, a2),
         80 => sys_chdir(a1),
@@ -351,13 +354,6 @@ fn sys_getdents64(fd: u64, buf: u64, count: u64) -> i64 {
     if consumed > 0 {
         let _ = process::fd_seek(me, fd, (cursor + consumed) as u64);
     }
-    let mut dump = alloc::string::String::new();
-    for byte in 0..48u64 {
-        dump.push_str(&alloc::format!("{:02x}", unsafe {
-            ((buf + byte) as *const u8).read_volatile()
-        }));
-    }
-    log::info!("getdents dump {}", dump);
     pos as i64
 }
 
@@ -505,12 +501,12 @@ fn sys_copy_file_range(
     while transferred < count as i64 {
         let want = ((count - transferred as u64) as usize).min(512);
         let mut chunk = alloc::vec![0u8; want];
-        let got = crate::fs::vfs::read(&in_source, cursor as usize, &mut chunk);
+        let got = crate::fs::vfs::read(&in_source, cursor as usize, &mut chunk, false);
         if got <= 0 {
             break;
         }
         let got = got as usize;
-        let written = crate::fs::vfs::write(&mut out_source, target as usize, &chunk[..got]);
+        let written = crate::fs::vfs::write(&mut out_source, target as usize, &chunk[..got], false);
         if written != got {
             break;
         }
@@ -745,6 +741,43 @@ fn sys_getitimer(which: u64, buf: u64) -> i64 {
     }
 }
 
+fn sys_epoll_create1(_flags: u64) -> i64 {
+    let id = crate::fs::epoll::create();
+    match process::open_epoll(current_process(), id) {
+        Some(fd) => fd as i64,
+        None => -24,
+    }
+}
+
+fn sys_epoll_ctl(epfd: u64, op: u64, fd: u64, event_ptr: u64) -> i64 {
+    let Some(id) = process::epoll_handle(current_process(), epfd) else {
+        return EBADF;
+    };
+    let (events, data) = if op == 1 || op == 2 {
+        if !user_range(event_ptr, 16) {
+            return EFAULT;
+        }
+        unsafe {
+            let events = (event_ptr as *const u32).read_volatile();
+            let data = ((event_ptr + 8) as *const u64).read_volatile();
+            (events, data)
+        }
+    } else {
+        (0, 0)
+    };
+    crate::fs::epoll::ctl(id, op, fd, events, data)
+}
+
+fn sys_epoll_wait(epfd: u64, events_buf: u64, max: u64, timeout: i64) -> i64 {
+    let Some(id) = process::epoll_handle(current_process(), epfd) else {
+        return EBADF;
+    };
+    if !user_range(events_buf, max * 16) {
+        return EFAULT;
+    }
+    crate::fs::epoll::wait(id, current_process(), events_buf, max, timeout)
+}
+
 fn sys_poll(fds_ptr: u64, count: u64) -> i64 {
     if count == 0 {
         return 0;
@@ -792,6 +825,9 @@ fn sys_tkill(tid: i64, sig: u64) -> i64 {
     }
 }
 
+static FUTEX_WQ: task::WaitQueue = task::WaitQueue::new();
+static CHILD_WQ: task::WaitQueue = task::WaitQueue::new();
+
 fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
     if !user_range(uaddr, 4) {
         return EFAULT;
@@ -807,10 +843,13 @@ fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
                 if now as u64 != val {
                     return 0;
                 }
-                crate::arch::time::sleep_ticks(1);
+                task::wait_on_timeout(&FUTEX_WQ, 1);
             }
         }
-        1 => 0,
+        1 => {
+            task::wake_queue(&FUTEX_WQ);
+            0
+        }
         _ => -22,
     }
 }
@@ -1307,7 +1346,7 @@ fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
         if !process::has_children(me, pid) {
             return -10;
         }
-        crate::arch::time::sleep_ticks(1);
+        task::wait_on_timeout(&CHILD_WQ, 1);
     }
 }
 
@@ -1368,11 +1407,13 @@ fn sys_sendfile(out_fd: u64, in_fd: u64, offset_ptr: u64, count: u64) -> i64 {
     let mut transferred: i64 = 0;
     while transferred < count as i64 {
         let want = ((count as u64 - transferred as u64) as usize).min(512);
-        let read_count = crate::fs::vfs::read(&in_source, offset as usize, &mut chunk[..want]);
+        let read_count =
+            crate::fs::vfs::read(&in_source, offset as usize, &mut chunk[..want], false);
         if read_count <= 0 {
             break;
         }
-        let write_count = crate::fs::vfs::write(&mut out_source, 0, &chunk[..read_count as usize]);
+        let write_count =
+            crate::fs::vfs::write(&mut out_source, 0, &chunk[..read_count as usize], false);
         if write_count != read_count as usize {
             break;
         }
@@ -1659,7 +1700,7 @@ fn sys_pread(fd: u64, buf: u64, count: u64, offset: u64) -> i64 {
         return EBADF;
     };
     let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
-    crate::fs::vfs::read(&source, offset as usize, bytes)
+    crate::fs::vfs::read(&source, offset as usize, bytes, false)
 }
 
 fn sys_pwrite(fd: u64, buf: u64, count: u64, offset: u64) -> i64 {
@@ -1671,7 +1712,7 @@ fn sys_pwrite(fd: u64, buf: u64, count: u64, offset: u64) -> i64 {
         return EBADF;
     };
     let bytes = unsafe { slice::from_raw_parts(buf as *const u8, count as usize) };
-    crate::fs::vfs::write(&mut { source }, offset as usize, bytes) as i64
+    crate::fs::vfs::write(&mut { source }, offset as usize, bytes, false) as i64
 }
 
 fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
@@ -1700,7 +1741,7 @@ fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
         }
         let want = len as usize;
         let mut chunk = alloc::vec![0u8; want];
-        let got = crate::fs::vfs::read(&source, offset as usize, &mut chunk);
+        let got = crate::fs::vfs::read(&source, offset as usize, &mut chunk, false);
         if got > 0 {
             let got = got as usize;
             unsafe {
@@ -1742,7 +1783,7 @@ fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> i64 {
             return total.max(EFAULT);
         }
         let bytes = unsafe { slice::from_raw_parts(base as *const u8, len as usize) };
-        let written = crate::fs::vfs::write(&mut source, offset as usize, bytes);
+        let written = crate::fs::vfs::write(&mut source, offset as usize, bytes, false);
         offset += written as u64;
         total += written as i64;
         if (written as u64) < len {

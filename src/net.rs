@@ -369,7 +369,7 @@ fn dhcp_configure(state: &mut NetState, mac: [u8; 6]) -> bool {
                 break;
             }
             wait -= 1;
-            time::sleep_ticks(1);
+            crate::task::wait_on_timeout(&NET_WQ, 1);
         }
         let Some((yiaddr, _router, server)) = offered else {
             continue;
@@ -409,11 +409,33 @@ fn dhcp_configure(state: &mut NetState, mac: [u8; 6]) -> bool {
                 break;
             }
             wait -= 1;
-            time::sleep_ticks(1);
+            crate::task::wait_on_timeout(&NET_WQ, 1);
         }
     }
     state.sockets.remove(dhcp_handle);
     false
+}
+
+static NET_WQ: crate::task::WaitQueue = crate::task::WaitQueue::new();
+
+pub fn udp_readiness(handle: smoltcp::iface::SocketHandle) -> u32 {
+    let mut net = NET.lock();
+    let Some(state) = net.as_mut() else {
+        return 0;
+    };
+    let udp = state.sockets.get_mut::<UdpSocket>(handle);
+    let mut mask = 0;
+    if udp.can_recv() {
+        mask |= crate::fs::epoll::EPOLLIN;
+    }
+    if udp.can_send() {
+        mask |= crate::fs::epoll::EPOLLOUT;
+    }
+    mask
+}
+
+pub fn wake_worker() {
+    crate::task::wake_queue(&NET_WQ);
 }
 
 pub fn worker() -> ! {
@@ -424,7 +446,7 @@ pub fn worker() -> ! {
         {
             let mut net = NET.lock();
             let Some(state) = net.as_mut() else {
-                time::sleep_ticks(1);
+                crate::task::wait_on_timeout(&NET_WQ, 1);
                 continue;
             };
             if !DHCP_DONE.load(Ordering::Relaxed) {
@@ -466,7 +488,7 @@ pub fn worker() -> ! {
                 }
             }
         }
-        time::sleep_ticks(1);
+        crate::task::wait_on_timeout(&NET_WQ, 1);
     }
 }
 

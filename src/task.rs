@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use alloc::alloc::{Layout, alloc, dealloc};
 use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use log::info;
 use spin::Mutex;
 use x86_64::VirtAddr;
@@ -122,6 +123,7 @@ struct Task {
     rsp: u64,
     stack: *mut u8,
     finished: bool,
+    blocked: bool,
     user_rip: u64,
     user_rsp: u64,
     process: usize,
@@ -134,6 +136,36 @@ unsafe impl Sync for PoolCell {}
 static POOL: PoolCell = PoolCell(UnsafeCell::new([const { None }; MAX_TASKS]));
 static POOL_LOCK: Mutex<()> = Mutex::new(());
 static ROUND_ROBIN: AtomicUsize = AtomicUsize::new(0);
+static IDLE_HANDLES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+fn idle_handle_of(cpu: usize) -> Option<usize> {
+    IDLE_HANDLES
+        .lock()
+        .iter()
+        .find(|(entry_cpu, _)| *entry_cpu == cpu)
+        .map(|(_, handle)| *handle)
+}
+
+pub fn spawn_idle(cpu: usize) -> bool {
+    let Some(handle) = alloc_handle(idle_entry, 0, 0, process::KERNEL_PROCESS) else {
+        return false;
+    };
+    IDLE_HANDLES.lock().push((cpu, handle));
+    true
+}
+
+pub fn current_task_stack() -> Option<usize> {
+    let me = percpu::current().sched.running?;
+    Some(unsafe { task_ref(me).stack } as usize)
+}
+
+pub fn idle_entry() -> ! {
+    interrupts::enable();
+    loop {
+        unsafe { core::arch::asm!("hlt") };
+        schedule();
+    }
+}
 
 pub struct ReadyQueue {
     inner: Mutex<VecDeque<usize>>,
@@ -172,9 +204,7 @@ unsafe fn task_mut(handle: usize) -> &'static mut Task {
 fn pop_ready() -> Option<usize> {
     let own = percpu::current().ready.pop();
     if let Some(handle) = own {
-        let finished = unsafe { task_ref(handle).finished };
-        if finished {
-            unsafe { free_finished(handle) };
+        if unsafe { task_ref(handle).finished } {
             return pop_ready();
         }
         return Some(handle);
@@ -187,15 +217,13 @@ fn pop_ready() -> Option<usize> {
             continue;
         }
         if let Some(handle) = percpu::by_cpu(victim).ready.pop() {
-            let finished = unsafe { task_ref(handle).finished };
-            if finished {
-                unsafe { free_finished(handle) };
+            if unsafe { task_ref(handle).finished } {
                 return pop_ready();
             }
             return Some(handle);
         }
     }
-    None
+    idle_handle_of(own_id)
 }
 
 pub fn push_ready(handle: usize) {
@@ -233,6 +261,7 @@ fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64, process: usize) 
                 rsp,
                 stack,
                 finished: false,
+                blocked: false,
                 user_rip,
                 user_rsp,
                 process,
@@ -250,6 +279,7 @@ pub fn init() {
             rsp: 0,
             stack: core::ptr::null_mut(),
             finished: false,
+            blocked: false,
             user_rip: 0,
             user_rsp: 0,
             process: process::KERNEL_PROCESS,
@@ -306,6 +336,7 @@ fn alloc_with_stack(build: impl FnOnce(*mut u8) -> u64, process: usize) -> Optio
                 rsp,
                 stack,
                 finished: false,
+                blocked: false,
                 user_rip: 0,
                 user_rsp: 0,
                 process,
@@ -412,6 +443,14 @@ pub fn schedule() {
     interrupts::without_interrupts(|| unsafe {
         let cpu = &mut percpu::current();
         let cur = cpu.sched.running.take();
+        if let Some(handle) = cur {
+            let base = POOL.0.get() as *mut Option<Task>;
+            if (*base.add(handle)).is_none() {
+                log::error!("schedule: cur {} slot empty", handle);
+                cpu.sched.running = cur;
+                return;
+            }
+        }
         let next = match pop_ready() {
             Some(next) => next,
             None => {
@@ -419,6 +458,22 @@ pub fn schedule() {
                 return;
             }
         };
+        if Some(next) == cur {
+            cpu.sched.running = cur;
+            return;
+        }
+        let next_rsp_check = task_ref(next).rsp;
+        if next_rsp_check == 0 || (0x8017_9000..0x801c_4000).contains(&next_rsp_check) {
+            log::error!(
+                "schedule: task {} suspicious rsp {:#x} (finished {} blocked {})",
+                next,
+                next_rsp_check,
+                task_ref(next).finished,
+                task_ref(next).blocked
+            );
+            cpu.sched.running = cur;
+            return;
+        }
         let next_process = task_ref(next).process;
         process::activate(next_process);
         x86_64::registers::model_specific::FsBase::write(VirtAddr::new(process::fs_base_of(
@@ -427,6 +482,11 @@ pub fn schedule() {
         cpu.process = next_process;
         let next_rsp = task_ref(next).rsp;
         let next_stack = task_ref(next).stack;
+        cpu.task_rsp = if next_stack.is_null() {
+            cpu.kernel_rsp
+        } else {
+            next_stack as u64 + STACK_SIZE as u64
+        };
         if !next_stack.is_null() {
             gdt::set_kernel_rsp(percpu::current().id, next_stack as u64 + STACK_SIZE as u64);
         }
@@ -452,9 +512,131 @@ unsafe fn finish_switch(last: u64) {
         let handle = last as usize;
         if task_ref(handle).finished {
             free_finished(handle);
+        } else if task_ref(handle).blocked || idle_handle_of_exists(handle) {
         } else {
             push_ready(handle);
         }
+    }
+}
+
+fn idle_handle_of_exists(handle: usize) -> bool {
+    IDLE_HANDLES.lock().iter().any(|(_, idle)| *idle == handle)
+}
+
+pub struct WaitQueue {
+    inner: Mutex<Vec<usize>>,
+}
+
+impl WaitQueue {
+    pub const fn new() -> Self {
+        Self {
+            inner: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+static TIMED: Mutex<Vec<(&'static WaitQueue, usize, u64)>> = Mutex::new(Vec::new());
+
+pub fn begin_park(queue: &'static WaitQueue) -> usize {
+    interrupts::without_interrupts(|| {
+        let me = percpu::current().sched.running.expect("wait without task");
+        unsafe { task_mut(me).blocked = true };
+        queue.inner.lock().push(me);
+        me
+    })
+}
+
+pub fn cancel_park(queue: &'static WaitQueue, me: usize) {
+    interrupts::without_interrupts(|| {
+        unsafe { task_mut(me).blocked = false };
+        queue.inner.lock().retain(|handle| *handle != me);
+        TIMED.lock().retain(|(_, handle, _)| *handle != me);
+    });
+}
+
+pub fn park_timeout(queue: &'static WaitQueue, me: usize, ticks_limit: u64) {
+    interrupts::without_interrupts(|| {
+        TIMED.lock().push((queue, me, time::ticks() + ticks_limit));
+    });
+    schedule();
+}
+
+pub fn recheck(queue: &'static WaitQueue, me: usize) -> bool {
+    interrupts::without_interrupts(|| {
+        if !unsafe { task_ref(me).blocked } {
+            return true;
+        }
+        unsafe { task_mut(me).blocked = false };
+        queue.inner.lock().retain(|handle| *handle != me);
+        TIMED.lock().retain(|(_, handle, _)| *handle != me);
+        false
+    })
+}
+
+pub fn park(_queue: &'static WaitQueue, _me: usize) {
+    schedule();
+}
+
+pub fn wait_on(queue: &'static WaitQueue) {
+    interrupts::without_interrupts(|| {
+        let me = percpu::current().sched.running.expect("wait without task");
+        unsafe { task_mut(me).blocked = true };
+        queue.inner.lock().push(me);
+    });
+    schedule();
+}
+
+pub fn wait_on_timeout(queue: &'static WaitQueue, ticks_limit: u64) {
+    let me = begin_park(queue);
+    park_timeout(queue, me, ticks_limit);
+}
+
+pub fn wake_timed() {
+    let now = time::ticks();
+    let due: Vec<(&'static WaitQueue, usize)> = interrupts::without_interrupts(|| {
+        let mut timed = TIMED.lock();
+        let mut due = Vec::new();
+        timed.retain(|entry: &(&'static WaitQueue, usize, u64)| {
+            if now >= entry.2 {
+                due.push((entry.0, entry.1));
+                false
+            } else {
+                true
+            }
+        });
+        due
+    });
+    for (queue, _) in due {
+        wake_queue(queue);
+    }
+}
+
+fn is_current_on_any_cpu(handle: usize) -> bool {
+    let online = percpu::online_cpus();
+    for cpu in 0..online {
+        if percpu::by_cpu(cpu).sched.running == Some(handle) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn wake_queue(queue: &'static WaitQueue) {
+    let mut woken: Vec<usize> = Vec::new();
+    let mut keep: Vec<usize> = Vec::new();
+    interrupts::without_interrupts(|| {
+        for handle in queue.inner.lock().drain(..) {
+            if unsafe { task_ref(handle).blocked } && !is_current_on_any_cpu(handle) {
+                unsafe { task_mut(handle).blocked = false };
+                woken.push(handle);
+            } else {
+                keep.push(handle);
+            }
+        }
+        *queue.inner.lock() = keep.into_iter().collect();
+    });
+    for handle in woken {
+        push_ready(handle);
     }
 }
 
@@ -517,6 +699,7 @@ pub fn exit_current(code: u64) -> ! {
     info!("user exit {}", code);
     let handle = percpu::current().sched.running.expect("exit task handle");
     unsafe { task_mut(handle).finished = true };
+    TIMED.lock().retain(|(_, parked, _)| *parked != handle);
     schedule();
     loop {
         unsafe { asm!("hlt") }

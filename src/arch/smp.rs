@@ -54,6 +54,7 @@ unsafe extern "C" fn ap_entry(mp: &MpInfo) -> ! {
     idt::load_local();
     lapic::init_local(&mut mapper);
     syscall::init_local(cpu);
+    crate::task::spawn_idle(cpu);
     lapic::start_timer();
     let percpu = percpu::current();
     percpu.online = true;

@@ -72,8 +72,25 @@ extern "x86-interrupt" fn general_protection_handler(frame: InterruptStackFrame,
     qemu_exit(0);
 }
 
+static EARLY_BOOT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+pub fn early_boot_done() {
+    EARLY_BOOT.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
 extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: PageFaultErrorCode) {
     let address = Cr2::read().map(|a| a.as_u64()).unwrap_or(0);
+    if EARLY_BOOT.load(core::sync::atomic::Ordering::Relaxed) {
+        error!(
+            "early fault at {:#x} from {:#x} cs {:#x} sp {:#x} code {:?}",
+            address,
+            frame.instruction_pointer.as_u64(),
+            frame.code_segment.0,
+            frame.stack_pointer.as_u64(),
+            code
+        );
+        qemu_exit(0);
+    }
     let cpu = percpu::current();
     error!(
         "page fault cpu {} at {:#x} ({:?}) from {:#x} cs {:#x} sp {:#x} ss {:#x} flags {:#x} kernel_rsp {:#x} running {:?}",
@@ -88,6 +105,18 @@ extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: P
         cpu.kernel_rsp,
         cpu.sched.running,
     );
+    if frame.code_segment.0 == 8 {
+        error!(
+            "kgsb {:#x} cr3 {:#x} task_rsp {:#x} stack {:?}",
+            x86_64::registers::model_specific::KernelGsBase::read().as_u64(),
+            x86_64::registers::control::Cr3::read()
+                .0
+                .start_address()
+                .as_u64(),
+            crate::arch::percpu::current().task_rsp,
+            crate::task::current_task_stack(),
+        );
+    }
     qemu_exit(0);
 }
 
@@ -102,11 +131,13 @@ extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, code:
 
 extern "x86-interrupt" fn pit_timer_handler(_frame: InterruptStackFrame) {
     time::tick();
+    task::wake_timed();
     pic::end_of_interrupt();
 }
 
 extern "x86-interrupt" fn lapic_timer_handler(_frame: InterruptStackFrame) {
     time::tick();
+    task::wake_timed();
     lapic::end_of_interrupt();
     task::schedule();
 }

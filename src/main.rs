@@ -100,6 +100,7 @@ extern "C" fn _start() -> ! {
     arch::percpu::setup(0, 0);
     arch::percpu::by_cpu(0).online = true;
     task::init();
+    task::spawn_idle(0);
     arch::gdt::init(0);
     arch::syscall::init_local(0);
     info!("percpu ok");
@@ -156,8 +157,10 @@ extern "C" fn _start() -> ! {
     debug_assert_eq!(frame_a, frame_b);
     mem::frame::free(frame_b);
     info!("frames used {}", mem::frame::used_frames());
+    arch::idt::early_boot_done();
 
     arch::lapic::init(&mut mapper);
+
     arch::percpu::by_cpu(0).lapic_id = arch::lapic::self_lapic_id();
     info!("bsp lapic {}", arch::percpu::by_cpu(0).lapic_id);
 
