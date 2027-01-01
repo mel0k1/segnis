@@ -684,6 +684,27 @@ pub fn native_rename(old_path: &str, new_path: &str) -> bool {
         let Some(new_pino) = dir_ino_of(disk, &geo, new_parent) else {
             return false;
         };
+        if let Some(existing) = lookup_in(disk, &geo, new_pino, new_leaf)
+            && existing != ino
+        {
+            let mut inode = [0u8; 256];
+            if !inode_read(disk, &geo, existing, &mut inode) {
+                return false;
+            }
+            if u16::from_le_bytes([inode[0], inode[1]]) & 0xF000 == 0x4000 {
+                return false;
+            }
+            let freed = free_extent_blocks(disk, &geo, &inode);
+            if freed > 0 {
+                sb_free_blocks(disk, freed);
+            }
+            let bit = (existing - 1) % geo.inodes_per_group;
+            let _ = bitmap_free(disk, &geo, geo.inode_bitmap, bit, 14);
+            bump_desc(disk, &geo, 16, -1);
+            if !remove_in(disk, &geo, new_pino, new_leaf) {
+                return false;
+            }
+        }
         if !insert_in(disk, &geo, new_pino, new_leaf, ino) {
             return false;
         }
