@@ -129,24 +129,40 @@ pub fn write(id: usize, bytes: &[u8]) -> usize {
     .unwrap_or(0)
 }
 
-pub fn read(id: usize, _offset: usize, buf: &mut [u8]) -> i64 {
-    log::info!("unix read id {} task {}", id, crate::task::current_handle());
-    with_socket(id, |socket| {
-        let Some(message) = socket.messages.first_mut() else {
-            if socket.closed {
-                return -1i64;
+pub fn read(id: usize, _offset: usize, buf: &mut [u8], nonblock: bool) -> i64 {
+    let mut spins = 0u64;
+    loop {
+        let result = with_socket(id, |socket| {
+            let Some(message) = socket.messages.first_mut() else {
+                if socket.closed {
+                    return -1i64;
+                }
+                if nonblock {
+                    return -11i64;
+                }
+                return 0i64;
+            };
+            let count = buf.len().min(message.data.len());
+            buf[..count].copy_from_slice(&message.data[..count]);
+            message.data.drain(..count);
+            if message.data.is_empty() && message.fds.is_empty() {
+                socket.messages.remove(0);
             }
-            return 0i64;
-        };
-        let count = buf.len().min(message.data.len());
-        buf[..count].copy_from_slice(&message.data[..count]);
-        message.data.drain(..count);
-        if message.data.is_empty() && message.fds.is_empty() {
-            socket.messages.remove(0);
+            count as i64
+        });
+        match result {
+            Some(0) => {
+                spins += 1;
+                if spins % 1000 == 0 {
+                    log::info!("unix read id {} spins {}", id, spins);
+                }
+                crate::arch::time::sleep_ticks(1);
+                crate::task::schedule();
+            }
+            Some(other) => return other,
+            None => return 0,
         }
-        count as i64
-    })
-    .unwrap_or(0)
+    }
 }
 
 pub fn push_fds(id: usize, fds: Vec<(usize, u32)>) -> bool {
