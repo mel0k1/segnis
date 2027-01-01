@@ -181,7 +181,7 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - юзер-тесты: musl_tcp.rs (TcpStream::connect 10.0.2.2:19713 -> хост-эхо, tcp user ok), musl_unix.rs (fork-пара, unix ok)
 - net_test.py: tcp outbound тест (слушает 19713 на хосте)
 
-Известные flakes: join нитей и suite-поток (bad tcp/bad threads wait) периодически падают из-за переплетения wait4(-1)-веток в user.S после этапа 15 и гонки munmap/join; дедлайн main поднят до 26000 тиков. Отладка продолжится в следующей сессии.
+Отладка flakes этапа 15 завершена (серий 20+ подряд зелёных): (1) suite-поток в user.S - родитель после последнего форка проваливался в fail_tcp; добавлены jmp fault_parent, убрана дублирующая метка; (2) корень segv/join-флейков - конкурентные sys_mmap двух нитей одного процесса без лока (терялась VMA, mmap аллокатора ложился поверх стека нити, mallocng get_meta ловила NULL) - добавлен MAP_LOCK на mmap/munmap/mprotect/brk; (3) mprotect не поднимал W/U у промежуточных PD/PDPT записей (регион PROT_NONE+mp ResidentRW оставался read-only на уровне 2MB-страницы) - relax_parent_flags; (4) PROT_NONE теперь реально no-access; demand-zero только для writable VMAs; (5) munmap получил TLB flush; (6) unix read блокируется при пустой очереди вместо 0=EOF (ребёнок unix-пары падал от UnexpectedEof); (7) musl_unix.rs переписан без паник-путей (panic hook в fork-ребёнке ловил getenv(null)) - unix ok стабильный.
 
 ## этап 16 - динамическая линковка и vDSO
 
