@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-export PATH=/home/z/.cargo/bin:/tmp/rootfs/usr/bin:/tmp/rootfs/usr/sbin:$PATH
+export PATH=/home/z/.cargo/bin:/tmp/rootfs/usr/bin:/tmp/rootfs/usr/sbin:/tmp/rootfs/sbin:$PATH
 export LD_LIBRARY_PATH=/tmp/rootfs/lib/x86_64-linux-gnu:/tmp/rootfs/usr/lib/x86_64-linux-gnu
 cd /home/z/projects/draft-6ef64a24-fd55-4b4e-a6cb-7bc384e8c27b/segnis
 make iso > /tmp/iso.log 2>&1 || { tail -20 /tmp/iso.log; exit 1; }

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-export PATH=/home/z/.cargo/bin:$PATH
+export PATH=/home/z/.cargo/bin:/tmp/rootfs/sbin:$PATH
 if ! rustup show | grep -q nightly-2026-12-18; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly-2026-12-18 --profile minimal
 fi

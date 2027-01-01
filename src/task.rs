@@ -461,7 +461,12 @@ pub fn spawn_thread_child(
     )?;
     unsafe {
         task_mut(handle).thread = true;
-        task_mut(handle).clear_tid = spawn.ctid;
+        let clear = if spawn.ctid != 0 {
+            spawn.ctid
+        } else {
+            spawn.ptid
+        };
+        task_mut(handle).clear_tid = clear;
         if spawn.set_tls {
             task_mut(handle).fs_base = spawn.tls;
         }

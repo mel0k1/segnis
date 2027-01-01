@@ -112,6 +112,7 @@ jobs:
           grep -q "segv ok" serial.log || { echo "segv marker missing"; exit 1; }
           grep -q "segv death ok" serial.log || { echo "segv death marker missing"; exit 1; }
           grep -q "fault ok" serial.log || { echo "fault marker missing"; exit 1; }
+          grep -q "threads joined ok" serial.log || { echo "threads joined marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }

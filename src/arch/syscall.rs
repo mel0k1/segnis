@@ -275,8 +275,6 @@ fn sys_mprotect(addr: u64, length: u64, prot: u64) -> i64 {
 
 const CLONE_VM: u64 = 0x0000_0100;
 const CLONE_SETTLS: u64 = 0x0008_0000;
-const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
-const CLONE_CHILD_CLEARTID: u64 = 0x0200_0000;
 
 fn sys_clone(frame: *mut u64, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
     let context = task::ForkFrame::from_frame(frame);
@@ -285,16 +283,8 @@ fn sys_clone(frame: *mut u64, flags: u64, stack: u64, ptid: u64, ctid: u64, tls:
             stack,
             tls,
             set_tls: flags & CLONE_SETTLS != 0,
-            ctid: if flags & CLONE_CHILD_CLEARTID != 0 {
-                ctid
-            } else {
-                0
-            },
-            ptid: if flags & CLONE_PARENT_SETTID != 0 {
-                ptid
-            } else {
-                0
-            },
+            ctid,
+            ptid,
         };
         return match task::spawn_thread_child(&context, current_process(), &spawn) {
             Some(handle) => handle as i64,
@@ -1262,14 +1252,20 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
             }
         }
         crate::fs::vfs::FileSource::Ext4(path) => {
+            let Some(total) = crate::fs::ext4::size(path) else {
+                return ENOEXEC;
+            };
             let mut offset = 0u64;
-            loop {
-                let mut chunk = [0u8; 512];
-                let count = crate::fs::ext4::read(path, offset, &mut chunk);
+            while offset < total {
+                let chunk_start = offset as usize;
+                bytes.resize(chunk_start + 16384, 0);
+                let slice = &mut bytes[chunk_start..];
+                let count = crate::fs::ext4::read(path, offset, slice);
                 if count == 0 {
+                    bytes.truncate(chunk_start);
                     break;
                 }
-                bytes.extend_from_slice(&chunk[..count]);
+                bytes.truncate(chunk_start + count);
                 offset += count as u64;
             }
         }

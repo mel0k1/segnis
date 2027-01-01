@@ -170,6 +170,7 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - VMAs на exec: сегменты и стек регистрируются в vmas (массив 16), brk ищет heap-VMA по базу
 - ASLR: база PIE 0x400000 + rand%32*0x200000, heap и mmap базы рандомизируются на exec
 - планировщик: dedup готовой очереди (sched_state: idle/queued/claimed), атомарные переходы под POOL_LOCK, park/exit/idle просыпаются с sti;hlt; task_start включает прерывания
+- join нитей: clone передаёт ctid = &__thread_list_lock (musl 1.2.5), ядро чистит его на выходе треда; new->tid musl чистит сам в userspace; exec читает образ чанками по 16 КБ (быстрее, чем 512-байтные раунды планировщика)
 
 Критерий: FAULT.BIN пишет в /dev/null (devnull ok), читает procfs (procfs ok), CoW-форк проверяет изоляцию копий (cow ok), SIGSEGV с обработчиком доставляется и выходит с кодом 17 (segv ok), ребёнок без обработчика умирает по сигналу 11 (segv death ok), user.S ждёт завершения FAULT.BIN (fault ok).
 

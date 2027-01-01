@@ -1187,6 +1187,22 @@ threads_parent:
     mov $12, %rdx
     syscall
 
+threads_join_wait:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_threads_wait
+    mov status(%rip), %rcx
+    cmp $0x600, %rcx
+    jne fail_threads_wait
+    mov $1, %rax
+    mov $1, %rdi
+    lea threads_join_ok(%rip), %rsi
+    mov $17, %rdx
+    syscall
+
     mov $57, %rax
     syscall
     cmp $0, %rax
@@ -1245,6 +1261,16 @@ fail_threads:
     syscall
     mov $60, %rax
     mov $40, %rdi
+    syscall
+
+fail_threads_wait:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_threads_wait(%rip), %rsi
+    mov $17, %rdx
+    syscall
+    mov $60, %rax
+    mov $41, %rdi
     syscall
 
 exec_final_exit:
@@ -1946,6 +1972,10 @@ bad_musl:
 threadsargv:
     .quad threadspath
     .quad 0
+threads_join_ok:
+    .ascii "threads joined ok\n"
+bad_threads_wait:
+    .ascii "bad threads wait\n"
 faultargv:
     .quad faultpath
     .quad 0
