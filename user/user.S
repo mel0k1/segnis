@@ -1235,6 +1235,7 @@ unix_parent:
     syscall
     cmp $0, %rax
     je fault_child
+    jmp fault_parent
 fail_tcp:
     mov $1, %rax
     mov $1, %rdi
@@ -1275,7 +1276,6 @@ unix_child:
     mov $47, %rdi
     syscall
 
-fault_parent:
 fault_parent:
     mov $61, %rax
     mov $-1, %rdi
@@ -1356,6 +1356,7 @@ unix_parent2:
     syscall
     cmp $0, %rax
     je fault_child
+    jmp fault_parent
 
 exec_final_exit:
     mov $60, %rax
