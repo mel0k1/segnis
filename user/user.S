@@ -1291,7 +1291,39 @@ fault_parent:
     lea fault_ok(%rip), %rsi
     mov $12, %rdx
     syscall
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je dyn_child
+dyn_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_dyn
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_dyn
     jmp exec_final_exit
+fail_dyn:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_dyn(%rip), %rsi
+    mov $9, %rdx
+    syscall
+    mov $60, %rax
+    mov $48, %rdi
+    syscall
+dyn_child:
+    lea dynpath(%rip), %rdi
+    lea dynargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $48, %rdi
+    syscall
 fault_child:
     lea faultpath(%rip), %rdi
     lea faultargv(%rip), %rsi
@@ -2078,12 +2110,27 @@ unixargv:
     .quad 0
 unixpath:
     .asciz "/ext4/UNIX.BIN"
+dynpath:
+    .asciz "/ext4/bin/busybox"
+dynargv:
+    .quad dynarg0
+    .quad dynarg1
+    .quad dynarg2
+    .quad 0
+dynarg0:
+    .asciz "busybox"
+dynarg1:
+    .asciz "echo"
+dynarg2:
+    .asciz "dyn ok"
 bad_unix:
     .ascii "bad unix\n"
 fault_ok:
     .ascii "fault ok\n"
 bad_fault:
     .ascii "bad fault\n"
+bad_dyn:
+    .ascii "bad dyn\n"
 threads_ok:
     .ascii "threads ok\n"
 threadspath:
