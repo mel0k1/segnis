@@ -253,8 +253,10 @@ pub fn pfault_handler(regs: *mut u64, cpu: *mut u64) -> i64 {
         return 0;
     }
     log::info!(
-        "pfault segv proc {} cs {:#x} rip {:#x} va {:#x} err {:#x} {} {}",
+        "pfault segv proc {} task {} fs {:#x} cs {:#x} rip {:#x} va {:#x} err {:#x} {} {}",
         proc,
+        task::current_handle(),
+        task::task_fs_base(task::current_handle()),
         cs,
         rip,
         address,
