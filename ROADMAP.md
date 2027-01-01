@@ -183,6 +183,11 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Отладка flakes этапа 15 завершена (серий 20+ подряд зелёных): (1) suite-поток в user.S - родитель после последнего форка проваливался в fail_tcp; добавлены jmp fault_parent, убрана дублирующая метка; (2) корень segv/join-флейков - конкурентные sys_mmap двух нитей одного процесса без лока (терялась VMA, mmap аллокатора ложился поверх стека нити, mallocng get_meta ловила NULL) - добавлен MAP_LOCK на mmap/munmap/mprotect/brk; (3) mprotect не поднимал W/U у промежуточных PD/PDPT записей (регион PROT_NONE+mp ResidentRW оставался read-only на уровне 2MB-страницы) - relax_parent_flags; (4) PROT_NONE теперь реально no-access; demand-zero только для writable VMAs; (5) munmap получил TLB flush; (6) unix read блокируется при пустой очереди вместо 0=EOF (ребёнок unix-пары падал от UnexpectedEof); (7) musl_unix.rs переписан без паник-путей (panic hook в fork-ребёнке ловил getenv(null)) - unix ok стабильный.
 
+## этап 16 - динамическая линковка и vDSO - выполнен
+- динамическая линковка (PT_INTERP): user.rs ищет PT_INTERP, sys_execve грузит ld-musl через load_interp на случайный base 0x55000000+ (AT_BASE=7, AT_ENTRY=9, AT_EXECFN=31, AT_RANDOM=25); vfs redirect /lib и /usr/lib -> ext4; тест: Alpine busybox (динамический musl PIE) из /ext4/bin/busybox -> dyn ok
+- vDSO: vdso/vdso.c собирается build.rs (gcc -shared, hash-style=both, version script LINUX_2.6); мапится на 0x7ff000000000 при exec (__vdso_clock_gettime/__vdso_gettimeofday), vvar-страница на +0x8000 (seq-lock, tsc mult/shift, base время); AT_SYSINFO_EHDR=33; sys_clock_gettime репортит vdso ok при calls>0; тест musl_time.rs вызывает vDSO напрямую по offset из nm (VDSO_CLOCK_OFF) -> vdso probe ret 0 + vdso ok
+- исправлены: fs_base наследование через fork (arch_prctl теперь пишет и process.fs_base - fork-дети musl больше не падают в exit-пути), ext4 native_rename освобождает существующий target (дубликаты dir-записей на персистентном образе в CI), ci.yml: alpine-файлы в образ, маркеры dyn ok/vdso ok
+
 ## этап 16 - динамическая линковка и vDSO
 
 - PT_INTERP: загрузка ld-musl-x86_64.so.1, перенос стека, обработка relocations в ядре или через загрузку линкера как ET_DYN-образа с передачей управления ему
