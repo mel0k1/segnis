@@ -181,7 +181,7 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - юзер-тесты: musl_tcp.rs (TcpStream::connect 10.0.2.2:19713 -> хост-эхо, tcp user ok), musl_unix.rs (fork-пара, unix ok)
 - net_test.py: tcp outbound тест (слушает 19713 на хосте)
 
-Известный flake (~50% запусков): musl join иногда завершается null-чтением (va 0x10) в THREADS.BIN - гонка между munmap стека мёртвого треда в join и завершающим списком musl; CI переживает тремя повторами.
+Известные flakes: (~50%) musl join иногда падает (segv в THREADS.BIN после join, до exit(6)); (~30%) suite-поток после unix-пары перепутывает wait4-статусы (bad tcp) - wait4(-1) забирает первого умершего ребёнка, а поток esperaет конкретный. CI переживает тремя повторами; отладка продолжится.
 
 ## этап 16 - динамическая линковка и vDSO
 

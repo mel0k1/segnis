@@ -222,22 +222,27 @@ pub fn pfault_handler(regs: *mut u64, cpu: *mut u64) -> i64 {
         }
         crate::arch::idt::kernel_fault_log(rip, cs, address, err);
     }
-    if is_write && err & 1 == 0 && crate::process::vma_writable_at(proc, address) {
+    if is_write && err & 1 == 0 && crate::process::vma_any_at(proc, address) {
         let space = crate::process::space_of(proc);
         if let Some(mut mapper) = space.mapper() {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address & !0xfff));
-            if mapper.translate_page(page).is_err() {
-                if let Some(zero_frame) = frame::alloc() {
-                    unsafe {
-                        mapper
-                            .map_to(page, zero_frame, writable_flags(), &mut crate::mem::frame::Adapter)
-                            .expect("demand zero map")
-                            .flush();
-                        let zero = paging::phys_to_virt(zero_frame.start_address());
-                        core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000);
-                    }
-                    return 0;
+            if mapper.translate_page(page).is_err()
+                && let Some(zero_frame) = frame::alloc()
+            {
+                unsafe {
+                    mapper
+                        .map_to(
+                            page,
+                            zero_frame,
+                            writable_flags(),
+                            &mut crate::mem::frame::Adapter,
+                        )
+                        .expect("demand zero map")
+                        .flush();
+                    let zero = paging::phys_to_virt(zero_frame.start_address());
+                    core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000);
                 }
+                return 0;
             }
         }
     }

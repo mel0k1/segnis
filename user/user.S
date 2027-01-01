@@ -1341,8 +1341,21 @@ fail_threads_wait:
     mov $57, %rax
     syscall
     cmp $0, %rax
-    je tcp_child
-    jmp threads_join_wait
+    je unix_child
+unix_parent2:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_unix
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_unix
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je fault_child
 
 exec_final_exit:
     mov $60, %rax

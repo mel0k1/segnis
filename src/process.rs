@@ -1226,10 +1226,11 @@ pub fn dup_source_into(target: usize, source: &vfs::FileSource) -> Option<u64> {
 
 pub fn fd_source_of(handle: usize, fd: u64) -> Option<vfs::FileSource> {
     let process = unsafe { &*PROCESSES[handle].0.get() };
-    match process.fds.get(fd as usize)? {
-        Some(file) => Some(file.source.clone()),
-        None => None,
-    }
+    process
+        .fds
+        .get(fd as usize)?
+        .as_ref()
+        .map(|file| file.source.clone())
 }
 
 pub fn open_udp(handle: usize, socket: smoltcp::iface::SocketHandle) -> Option<u64> {

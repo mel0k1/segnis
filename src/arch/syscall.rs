@@ -11,13 +11,13 @@ use x86_64::structures::paging::Translate;
 
 use crate::arch::{gdt, percpu};
 use crate::mem::paging;
-use crate::process;
 use crate::net::TcpState;
-use alloc::string::String;
-use alloc::vec::Vec;
+use crate::process;
 use crate::serial;
 use crate::task;
 use crate::task::current_process;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 core::arch::global_asm!(
     ".globl _sys_entry",
@@ -1181,7 +1181,11 @@ fn sys_connect(fd: u64, addr: u64, len: u64) -> i64 {
         return -14;
     };
     let result = crate::net::with_tcp(tcp, |socket, iface| {
-        socket.connect(iface.context(), endpoint, (socket_local_addr(), socket_local_port()))
+        socket.connect(
+            iface.context(),
+            endpoint,
+            (socket_local_addr(), socket_local_port()),
+        )
     });
     match result {
         Some(Ok(())) => loop {
@@ -1213,7 +1217,8 @@ fn parse_sockaddr_un(addr: u64, len: u64) -> Option<String> {
     if family != 1 {
         return None;
     }
-    let path_bytes = unsafe { slice::from_raw_parts((addr + 2) as *const u8, (len as usize - 2).min(108)) };
+    let path_bytes =
+        unsafe { slice::from_raw_parts((addr + 2) as *const u8, (len as usize - 2).min(108)) };
     let end = path_bytes
         .iter()
         .position(|byte| *byte == 0)
@@ -1413,8 +1418,8 @@ fn sys_getsockname(fd: u64, addr: u64, len_ptr: u64) -> i64 {
     let Some(tcp) = process::tcp_handle(current_process(), fd) else {
         return EBADF;
     };
-    let endpoint = crate::net::with_tcp_state(tcp, |socket| Some(socket.local_endpoint()))
-        .flatten();
+    let endpoint =
+        crate::net::with_tcp_state(tcp, |socket| Some(socket.local_endpoint())).flatten();
     fill_inet_sockaddr(addr, len_ptr, endpoint)
 }
 
@@ -1422,16 +1427,12 @@ fn sys_getpeername(fd: u64, addr: u64, len_ptr: u64) -> i64 {
     let Some(tcp) = process::tcp_handle(current_process(), fd) else {
         return EBADF;
     };
-    let endpoint = crate::net::with_tcp_state(tcp, |socket| Some(socket.remote_endpoint()))
-        .flatten();
+    let endpoint =
+        crate::net::with_tcp_state(tcp, |socket| Some(socket.remote_endpoint())).flatten();
     fill_inet_sockaddr(addr, len_ptr, endpoint)
 }
 
-fn fill_inet_sockaddr(
-    addr: u64,
-    len_ptr: u64,
-    endpoint: Option<smoltcp::wire::IpEndpoint>,
-) -> i64 {
+fn fill_inet_sockaddr(addr: u64, len_ptr: u64, endpoint: Option<smoltcp::wire::IpEndpoint>) -> i64 {
     let Some(endpoint) = endpoint else {
         return -22;
     };
@@ -1503,20 +1504,22 @@ fn sys_accept4(fd: u64, addr: u64, len_ptr: u64, _flags: u64) -> i64 {
         return EBADF;
     };
     loop {
-        let established = crate::net::with_tcp_state(tcp, |socket| {
-            Some(socket.state() == TcpState::Established)
-        })
-        .unwrap_or(false);
+        let established =
+            crate::net::with_tcp_state(tcp, |socket| Some(socket.state() == TcpState::Established))
+                .unwrap_or(false);
         if established {
-            let remote = crate::net::with_tcp_state(tcp, |socket| Some(socket.remote_endpoint()))
-                .flatten();
+            let remote =
+                crate::net::with_tcp_state(tcp, |socket| Some(socket.remote_endpoint())).flatten();
             let old_handle = process::tcp_handle(current_process(), fd);
             let new_fd = process::dup_fd(current_process(), fd);
             if let Some(new_fd) = new_fd {
                 let fresh = crate::net::add_tcp_socket(crate::net::new_tcp_socket());
                 let _ = crate::net::with_tcp_state(fresh, |socket| {
                     socket
-                        .listen(smoltcp::wire::IpListenEndpoint { addr: None, port: 12345 })
+                        .listen(smoltcp::wire::IpListenEndpoint {
+                            addr: None,
+                            port: 12345,
+                        })
                         .ok()
                 });
                 if let Some(old_handle) = old_handle {

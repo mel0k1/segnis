@@ -23,7 +23,9 @@ struct Registry {
     sockets: Vec<UnixSocket>,
 }
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { sockets: Vec::new() });
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    sockets: Vec::new(),
+});
 static NEXT_ID: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
 
 fn with_socket<R>(id: usize, f: impl FnOnce(&mut UnixSocket) -> R) -> Option<R> {
@@ -68,17 +70,13 @@ pub fn bind(id: usize, path: &str) -> bool {
 }
 
 pub fn connect(id: usize, path: &str) -> Option<usize> {
-    {
-        let mut registry = REGISTRY.lock();
-        let Some(target) = registry
-            .sockets
-            .iter_mut()
-            .find(|s| s.path.as_deref() == Some(path) && s.listening)
-        else {
-            return None;
-        };
-        target.pending.push(id);
-    }
+    log::info!("unix connect id {} path {}", id, path);
+    let mut registry = REGISTRY.lock();
+    let target = registry
+        .sockets
+        .iter_mut()
+        .find(|s| s.path.as_deref() == Some(path) && s.listening)?;
+    target.pending.push(id);
     Some(id)
 }
 
@@ -86,15 +84,12 @@ pub fn connected(id: usize) -> bool {
     with_socket(id, |socket| socket.peer.is_some()).unwrap_or(true)
 }
 
-pub fn pending_count(id: usize) -> usize {
-    with_socket(id, |socket| socket.pending.len()).unwrap_or(0)
-}
-
 pub fn peer(id: usize) -> Option<usize> {
     with_socket(id, |socket| socket.peer).flatten()
 }
 
 pub fn accepted_count(id: usize) -> usize {
+    log::info!("unix accept id {}", id);
     let mut registry = REGISTRY.lock();
     let Some(socket) = registry.sockets.iter_mut().find(|s| s.id == id) else {
         return 0;
@@ -113,18 +108,15 @@ pub fn accepted_count(id: usize) -> usize {
         messages: Vec::new(),
         closed: false,
     });
-    if let Some(connector_socket) = registry
-        .sockets
-        .iter_mut()
-        .find(|s| s.id == connector)
-    {
+    if let Some(connector_socket) = registry.sockets.iter_mut().find(|s| s.id == connector) {
         connector_socket.peer = Some(server_id);
     }
-    1
+    server_id
 }
 
 pub fn write(id: usize, bytes: &[u8]) -> usize {
     let Some(peer) = peer(id) else {
+        log::info!("unix write id {} no peer", id);
         return 0;
     };
     with_socket(peer, |socket| {
@@ -138,6 +130,7 @@ pub fn write(id: usize, bytes: &[u8]) -> usize {
 }
 
 pub fn read(id: usize, _offset: usize, buf: &mut [u8]) -> i64 {
+    log::info!("unix read id {} task {}", id, crate::task::current_handle());
     with_socket(id, |socket| {
         let Some(message) = socket.messages.first_mut() else {
             if socket.closed {
@@ -176,12 +169,4 @@ pub fn pop_fds(id: usize) -> Vec<(usize, u32)> {
         core::mem::take(&mut message.fds)
     })
     .unwrap_or_default()
-}
-
-pub fn has_data(id: usize) -> bool {
-    with_socket(id, |socket| !socket.messages.is_empty()).unwrap_or(true)
-}
-
-pub fn close(id: usize) {
-    with_socket(id, |socket| socket.closed = true);
 }

@@ -7,8 +7,8 @@ use log::info;
 use managed::ManagedSlice;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
-use smoltcp::socket::tcp::{Socket as TcpSocket, State};
 pub use smoltcp::socket::tcp::State as TcpState;
+use smoltcp::socket::tcp::{Socket as TcpSocket, State};
 pub use smoltcp::socket::udp::Socket as UdpSocket;
 use smoltcp::socket::udp::{PacketBuffer, PacketMetadata};
 use smoltcp::time::Instant;
@@ -125,11 +125,11 @@ pub fn add_socket(socket: UdpSocket<'static>) -> SocketHandle {
     state.sockets.add(socket)
 }
 
-pub fn swap_socket(fd: u64, old: SocketHandle, fresh: SocketHandle) {
+pub fn swap_socket(fd: u64, old: SocketHandle, _fresh: SocketHandle) {
+    let _ = fd;
     let mut net = NET.lock();
     let state = net.as_mut().expect("net state");
     state.sockets.remove(old);
-    let _ = fd;
 }
 
 pub fn remove_socket(handle: SocketHandle) {
