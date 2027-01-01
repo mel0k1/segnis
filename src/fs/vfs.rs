@@ -48,10 +48,24 @@ pub fn resolve(cwd: &str, path: &str) -> Option<String> {
     }
 }
 
+fn ext4_redirect(path: &str) -> Option<String> {
+    if path == "lib"
+        || path.starts_with("lib/")
+        || path == "usr/lib"
+        || path.starts_with("usr/lib/")
+    {
+        return Some(alloc::format!("ext4/{}", path));
+    }
+    None
+}
+
 pub fn is_dir(path: &str) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
     };
+    if let Some(redirect) = ext4_redirect(rest) {
+        return is_dir(&alloc::format!("/{}", redirect));
+    }
     if rest.is_empty() {
         return true;
     }
@@ -73,6 +87,9 @@ pub fn stat(path: &str) -> Option<StatInfo> {
             nlink: 1,
             size: 0,
         });
+    }
+    if let Some(redirect) = ext4_redirect(rest) {
+        return stat(&alloc::format!("/{}", redirect));
     }
     if rest == "dev/tty" {
         return Some(StatInfo {
@@ -171,6 +188,9 @@ pub fn stat(path: &str) -> Option<StatInfo> {
 
 pub fn list_dir(path: &str) -> Option<alloc::vec::Vec<(alloc::string::String, u64, bool)>> {
     let rest = path.strip_prefix('/')?;
+    if let Some(redirect) = ext4_redirect(rest) {
+        return list_dir(&alloc::format!("/{}", redirect));
+    }
     if rest.is_empty() {
         return Some(alloc::vec![
             (alloc::string::String::from("initfs"), 5, true),
@@ -278,6 +298,9 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
     let path = path.strip_prefix('/')?;
     if path.is_empty() {
         return Some(FileSource::Dir(String::from("/")));
+    }
+    if let Some(redirect) = ext4_redirect(path) {
+        return open(&alloc::format!("/{}", redirect), create);
     }
     if path == "dev" {
         return Some(FileSource::Dir(String::from("/dev")));
