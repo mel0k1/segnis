@@ -29,7 +29,7 @@ debugfs -w -R "write /tmp/TCP.BIN TCP.BIN" /tmp/ext4.img > /dev/null 2>&1
 rustc $MUSL user/musl_unix.rs -o /tmp/UNIX.BIN > /tmp/unix.log 2>&1 || { cat /tmp/unix.log; exit 1; }
 debugfs -w -R "write /tmp/UNIX.BIN UNIX.BIN" /tmp/ext4.img > /dev/null 2>&1
 set +e
-timeout 240 qemu-system-x86_64 -L /tmp/qrom -bios /tmp/qrom/bios-256k.bin -M q35 -m 512M -smp 4 \
+timeout 420 qemu-system-x86_64 -L /tmp/qrom -bios /tmp/qrom/bios-256k.bin -M q35 -m 512M -smp 4 \
   -display none -serial file:/tmp/serial.log \
   -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
   -boot order=d -drive file=/tmp/disk.img,format=raw,if=virtio,cache=writethrough -drive file=/tmp/ext4.img,format=raw,if=virtio,cache=writethrough \

@@ -181,7 +181,7 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - юзер-тесты: musl_tcp.rs (TcpStream::connect 10.0.2.2:19713 -> хост-эхо, tcp user ok), musl_unix.rs (fork-пара, unix ok)
 - net_test.py: tcp outbound тест (слушает 19713 на хосте)
 
-Известные flakes: (~50%) musl join иногда падает (segv в THREADS.BIN после join, до exit(6)); (~30%) suite-поток после unix-пары перепутывает wait4-статусы (bad tcp) - wait4(-1) забирает первого умершего ребёнка, а поток esperaет конкретный. CI переживает тремя повторами; отладка продолжится.
+Известные flakes: join нитей и suite-поток (bad tcp/bad threads wait) периодически падают из-за переплетения wait4(-1)-веток в user.S после этапа 15 и гонки munmap/join; дедлайн main поднят до 26000 тиков. Отладка продолжится в следующей сессии.
 
 ## этап 16 - динамическая линковка и vDSO
 

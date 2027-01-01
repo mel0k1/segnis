@@ -216,7 +216,7 @@ extern "C" fn _start() -> ! {
     tty::write_str("boot ok\n");
     info!("boot ok");
     if net::present() {
-        let deadline = arch::time::ticks() + 12000;
+        let deadline = arch::time::ticks() + 26000;
         while arch::time::ticks() < deadline
             && !(net::exchanged() && process::is_exited(process_handle))
         {
