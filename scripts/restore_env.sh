@@ -22,7 +22,7 @@ apt-get $APTOPT download \
   "e2fsprogs=1.47.0-2+b2" \
   "libext2fs2=1.47.0-2+b2" \
   libcom-err2 libss2 \
-  mtools dosfstools xorriso \
+  mtools dosfstools "xorriso=1.5.4-4" "libisoburn1=1:1.5.4-4" "libisofs6=1:1.5.4-4" "libburn4=1:1.5.4-4" \
   libfuse3-3 liburing2 libslirp0 libseccomp2 libepoxy0 libgbm1 libdrm2 \
   libjpeg62-turbo libusb-1.0-0 libusbredirparser1 libvdeplug2 libpmem1 \
   libibverbs1 librdmacm1 libnuma1 libcurl4 libsnappy1v5 libbz2-1.0 \
@@ -38,7 +38,7 @@ cp /tmp/rootfs/usr/share/seabios/* /tmp/qrom/ 2>/dev/null || true
 cp /tmp/rootfs/usr/share/qemu/* /tmp/qrom/ 2>/dev/null || true
 export LD_LIBRARY_PATH=/tmp/rootfs/lib/x86_64-linux-gnu:/tmp/rootfs/usr/lib/x86_64-linux-gnu
 /tmp/rootfs/usr/bin/qemu-system-x86_64 --version | head -1
-/tmp/rootfs/usr/sbin/mkfs.ext4 -V 2>&1 | head -1
-/tmp/rootfs/usr/sbin/debugfs -V 2>&1 | head -1
+/tmp/rootfs/sbin/mkfs.ext4 -V 2>&1 | head -1
+/tmp/rootfs/sbin/debugfs -V 2>&1 | head -1
 ls /tmp/qrom/bios-256k.bin
 echo "restore done"
