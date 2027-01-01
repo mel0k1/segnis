@@ -126,6 +126,7 @@ struct Task {
     stack: *mut u8,
     finished: bool,
     blocked: bool,
+    sched_state: u8,
     user_rip: u64,
     user_rsp: u64,
     process: usize,
@@ -177,6 +178,15 @@ pub fn current_is_thread() -> bool {
 
 pub fn task_clear_tid(handle: usize) -> u64 {
     unsafe { task_ref(handle).clear_tid }
+}
+
+pub fn task_sigsegv_handler(handle: usize) -> (u64, u64) {
+    let entry = crate::process::sigaction_get(handle, 11);
+    (entry.handler, entry.restorer)
+}
+
+pub fn task_set_signal_death(handle: usize, sig: u8) {
+    crate::process::set_signal_death(handle, sig);
 }
 
 pub fn task_set_clear_tid(handle: usize, ptr: u64) {
@@ -253,9 +263,16 @@ unsafe fn task_mut(handle: usize) -> &'static mut Task {
     }
 }
 
+const SCHED_IDLE_STATE: u8 = 0;
+const SCHED_QUEUED: u8 = 1;
+const SCHED_CLAIMED: u8 = 2;
+
 fn pop_ready() -> Option<usize> {
     let own = percpu::current().ready.pop();
     if let Some(handle) = own {
+        if !claim_popped(handle) {
+            return pop_ready();
+        }
         if unsafe { task_ref(handle).finished } {
             return pop_ready();
         }
@@ -269,6 +286,9 @@ fn pop_ready() -> Option<usize> {
             continue;
         }
         if let Some(handle) = percpu::by_cpu(victim).ready.pop() {
+            if !claim_popped(handle) {
+                return pop_ready();
+            }
             if unsafe { task_ref(handle).finished } {
                 return pop_ready();
             }
@@ -278,13 +298,50 @@ fn pop_ready() -> Option<usize> {
     idle_handle_of(own_id)
 }
 
-pub fn push_ready(handle: usize) {
+fn claim_popped(handle: usize) -> bool {
+    let _guard = POOL_LOCK.lock();
+    unsafe {
+        let base = POOL.0.get() as *mut Option<Task>;
+        match (*base.add(handle)).as_mut() {
+            Some(task) => {
+                if task.sched_state == SCHED_CLAIMED {
+                    task.sched_state = SCHED_IDLE_STATE;
+                    return false;
+                }
+                task.sched_state = SCHED_IDLE_STATE;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn select_cpu() -> usize {
     let online = percpu::online_cpus();
-    let cpu = if online == 0 {
+    if online == 0 {
         0
     } else {
         ROUND_ROBIN.fetch_add(1, Ordering::Relaxed) % online
-    };
+    }
+}
+
+pub fn push_ready(handle: usize) {
+    let cpu = select_cpu();
+    {
+        let _guard = POOL_LOCK.lock();
+        unsafe {
+            let base = POOL.0.get() as *mut Option<Task>;
+            match (*base.add(handle)).as_mut() {
+                Some(task) => {
+                    if task.sched_state != SCHED_IDLE_STATE {
+                        return;
+                    }
+                    task.sched_state = SCHED_QUEUED;
+                }
+                None => return,
+            }
+        }
+    }
     percpu::by_cpu(cpu).ready.push(handle);
 }
 
@@ -314,6 +371,7 @@ fn alloc_handle(entry: fn() -> !, user_rip: u64, user_rsp: u64, process: usize) 
                 stack,
                 finished: false,
                 blocked: false,
+                sched_state: 0,
                 user_rip,
                 user_rsp,
                 process,
@@ -335,6 +393,7 @@ pub fn init() {
             stack: core::ptr::null_mut(),
             finished: false,
             blocked: false,
+            sched_state: 0,
             user_rip: 0,
             user_rsp: 0,
             process: process::KERNEL_PROCESS,
@@ -434,6 +493,7 @@ fn alloc_with_stack(build: impl FnOnce(*mut u8) -> u64, process: usize) -> Optio
                 stack,
                 finished: false,
                 blocked: false,
+                sched_state: 0,
                 user_rip: 0,
                 user_rsp: 0,
                 process,
@@ -593,6 +653,12 @@ pub fn schedule() {
             Some(handle) => &mut task_mut(handle).rsp,
             None => &mut cpu.sched.orphan_rsp,
         };
+        if let Some(handle) = cur {
+            let _guard = POOL_LOCK.lock();
+            if task_ref(handle).blocked {
+                task_mut(handle).sched_state = SCHED_CLAIMED;
+            }
+        }
         cpu.sched.running = Some(next);
         if next_rsp == 0 {
             log::error!("schedule: task {} null rsp", next);
@@ -610,8 +676,15 @@ unsafe fn finish_switch(last: u64) {
         let handle = last as usize;
         if task_ref(handle).finished {
             free_finished(handle);
-        } else if task_ref(handle).blocked || idle_handle_of_exists(handle) {
-        } else {
+            return;
+        }
+        let requeue = {
+            let _guard = POOL_LOCK.lock();
+            let task = task_mut(handle);
+            task.sched_state = SCHED_IDLE_STATE;
+            !task.blocked && !idle_handle_of_exists(handle)
+        };
+        if requeue {
             push_ready(handle);
         }
     }
@@ -668,6 +741,7 @@ pub fn set_blocked(handle: usize, blocked: bool) {
 
 pub fn park_current() {
     schedule();
+    interrupts::enable();
 }
 
 pub fn wake_task(handle: usize) {
@@ -691,8 +765,27 @@ pub fn drain_deferred() {
             continue;
         }
         if blocked {
-            unsafe { task_mut(handle).blocked = false };
-            push_ready(handle);
+            let queued = {
+                let _guard = POOL_LOCK.lock();
+                unsafe {
+                    let base = POOL.0.get() as *mut Option<Task>;
+                    match (*base.add(handle)).as_mut() {
+                        Some(task) => {
+                            task.blocked = false;
+                            if task.sched_state != SCHED_IDLE_STATE {
+                                false
+                            } else {
+                                task.sched_state = SCHED_QUEUED;
+                                true
+                            }
+                        }
+                        None => false,
+                    }
+                }
+            };
+            if queued {
+                percpu::by_cpu(select_cpu()).ready.push(handle);
+            }
         } else {
             DEFERRED.lock().push(handle);
         }
@@ -788,6 +881,7 @@ pub fn idle() -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn task_start(last: u64, entry: usize) -> ! {
     unsafe { finish_switch(last) };
+    interrupts::enable();
     let entry: fn() -> ! = unsafe { core::mem::transmute(entry) };
     entry()
 }
@@ -827,9 +921,9 @@ pub fn exit_current(code: u64) -> ! {
     unsafe { task_mut(handle).finished = true };
     TIMED.lock().retain(|(_, parked, _)| *parked != handle);
     DEFERRED.lock().retain(|parked| *parked != handle);
-    schedule();
     loop {
-        unsafe { asm!("hlt") }
+        schedule();
+        unsafe { asm!("sti", "hlt") }
     }
 }
 

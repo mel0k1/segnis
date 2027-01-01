@@ -60,3 +60,15 @@ TCG редко падает (`iotlb_to_section`, `msix_table_mmio_write` асс�
 
 - `user/user.S` — тест-раннер (gcc, `user.elf`)
 - `user/app.S` — приложение для execve (`HELLO.BIN`, печатает argv)
+- `user/musl_*.rs` — musl-бинэры: hello, fs, time, threads, fault (этап 14)
+
+## Маркеры этапа 14 (FAULT.BIN)
+
+| Маркер | Проверка |
+|---|---|
+| devnull ok | запись/чтение /dev/null, /dev/zero, /dev/urandom |
+| procfs ok | /proc/meminfo, cmdline, maps, exe |
+| cow ok | CoW-форк: ребёнок правит .data, родитель видит оригинал |
+| segv ok | SIGSEGV-обработчик доставлен, выход с кодом 17 |
+| segv death ok | ребёнок без обработчика умирает по сигналу 11 |
+| fault ok | user.S дождался кода 0 от FAULT.BIN |

@@ -1,9 +1,9 @@
 use log::{error, info};
 use spin::once::Once;
-use x86_64::registers::control::Cr2;
-use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
+use x86_64::VirtAddr;
+use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
 
-use crate::arch::{gdt, keyboard, lapic, percpu, pic, qemu_exit, time};
+use crate::arch::{gdt, keyboard, lapic, percpu, pfault, pic, qemu_exit, time};
 use crate::task;
 
 static TABLE: Once<InterruptDescriptorTable> = Once::new();
@@ -30,7 +30,11 @@ fn build_once() {
         table
             .general_protection_fault
             .set_handler_fn(general_protection_handler);
-        table.page_fault.set_handler_fn(page_fault_handler);
+        unsafe {
+            table
+                .page_fault
+                .set_handler_addr(VirtAddr::new(pfault::pfault_entry()));
+        }
         unsafe {
             table
                 .double_fault
@@ -78,40 +82,29 @@ pub fn early_boot_done() {
     EARLY_BOOT.store(false, core::sync::atomic::Ordering::Relaxed);
 }
 
-extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, code: PageFaultErrorCode) {
-    let address = Cr2::read().map(|a| a.as_u64()).unwrap_or(0);
+pub fn kernel_fault_log(rip: u64, cs: u64, address: u64, err: u64) {
     if EARLY_BOOT.load(core::sync::atomic::Ordering::Relaxed) {
         error!(
-            "early fault at {:#x} from {:#x} cs {:#x} sp {:#x} code {:?}",
-            address,
-            frame.instruction_pointer.as_u64(),
-            frame.code_segment.0,
-            frame.stack_pointer.as_u64(),
-            code
+            "early fault at {:#x} from {:#x} cs {:#x} err {:#x}",
+            address, rip, cs, err
         );
         qemu_exit(0);
     }
     let cpu = percpu::current();
     error!(
-        "page fault cpu {} at {:#x} ({:?}) from {:#x} cs {:#x} sp {:#x} ss {:#x} flags {:#x} kernel_rsp {:#x} running {:?}",
+        "kernel page fault cpu {} at {:#x} from {:#x} cs {:#x} err {:#x} kernel_rsp {:#x} running {:?} pte {}",
         cpu.id,
         address,
-        code,
-        frame.instruction_pointer.as_u64(),
-        frame.code_segment.0,
-        frame.stack_pointer.as_u64(),
-        frame.stack_segment.0,
-        frame.cpu_flags,
+        rip,
+        cs,
+        err,
         cpu.kernel_rsp,
         cpu.sched.running,
+        crate::mem::aspace::describe_pte(address)
     );
-    if frame.code_segment.0 & 3 == 3 {
-        error!(
-            "user fault pte {}",
-            crate::mem::aspace::describe_pte(address)
-        );
+    loop {
+        unsafe { core::arch::asm!("sti", "hlt") }
     }
-    qemu_exit(0);
 }
 
 extern "x86-interrupt" fn double_fault_handler(frame: InterruptStackFrame, code: u64) -> ! {

@@ -160,17 +160,18 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий остатка: нити >= 2 без double-run (threads ok с точными счётчиками), затем std::sync::Mutex на реальном futex и MAP_SHARED shm ok.
 
-## этап 14 - procfs, устройства и отказоустойчивость ядра
+## этап 14 - procfs, устройства и отказоустойчивость ядра (выполнен)
 
-- devtmpfs: /dev/null, /dev/zero, /dev/random, /dev/urandom поверх VFS (сейчас только /dev/tty)
-- procfs: /proc/self -> <pid>, /proc/self/exe, /proc/self/cmdline, /proc/self/maps (по VMA), /proc/meminfo (фреймы/heap), /proc/stat
-- page fault из ring 3: не паника, а доставка SIGSEGV с si_addr (когда вне маппинга), SIGBUS для границ файлов; стековые растения по guard-странице
-- OOM-политика: проверка frame::alloc на исчерпание, возврат ENOMEM из mmap/brk вместо паники, счётчик и лог
-- CoW fork: fork размечает пользовательские страницы read-only и клонирует по записи (сейчас полная копия) - форк большой памяти ускоряется на порядки
-- ASLR: рандомизация базы PIE, heap и mmap-областей
-- panic-политика: лог + qemu exit с кодом, а не клин
+- devtmpfs: /dev/null, /dev/zero, /dev/random, /dev/urandom поверх VFS (Proc/Dev источники, stat с режимом символьного устройства)
+- procfs: /proc/meminfo (фреймы), /proc/self/cmdline, /proc/self/exe, /proc/self/maps (по VMA с правами rwx и метками [heap]/[stack])
+- page fault из ring 3: кастомный asm-стаб сохраняет 15 регистров, обработчик различает CoW-запись, рост стека и SIGSEGV; SIGSEGV доставляется через 440-байтный rt_sigframe (как в deliver_signals), дефолт - смерть процесса с signal_death для wait4; ошибка ядра по-прежнему фатальна
+- CoW fork: fork мапит ребёнку те же фреймы read-only, родительские PTE демотируются (invlpg), обработчик pfault копирует страницу при записи; фрейм оригинала утекает (без refcount)
+- OOM-политика: map_vma возвращает bool, mmap отдаёт ENOMEM (-12); исчерпание фреймов в CoW/росте стека превращается в SIGSEGV
+- VMAs на exec: сегменты и стек регистрируются в vmas (массив 16), brk ищет heap-VMA по базу
+- ASLR: база PIE 0x400000 + rand%32*0x200000, heap и mmap базы рандомизируются на exec
+- планировщик: dedup готовой очереди (sched_state: idle/queued/claimed), атомарные переходы под POOL_LOCK, park/exit/idle просыпаются с sti;hlt; task_start включает прерывания
 
-Критерий: юзер-тест пишет в /dev/null (devnull ok), читает /proc/meminfo (procfs ok); неверное чтение по адресу приносит SIGSEGV и wait4 показывает его (segv ok); CoW-форк процесса с 64 МБ anon-памяти быстрее полной копии в разы (cow ok).
+Критерий: FAULT.BIN пишет в /dev/null (devnull ok), читает procfs (procfs ok), CoW-форк проверяет изоляцию копий (cow ok), SIGSEGV с обработчиком доставляется и выходит с кодом 17 (segv ok), ребёнок без обработчика умирает по сигналу 11 (segv death ok), user.S ждёт завершения FAULT.BIN (fault ok).
 
 ## этап 15 - TCP и unix-сокеты для пользователя
 

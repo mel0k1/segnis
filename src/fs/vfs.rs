@@ -20,6 +20,8 @@ pub enum FileSource {
     Dir(String),
     Timer(usize),
     Epoll(usize),
+    Proc(u8),
+    Dev(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +56,10 @@ pub fn is_dir(path: &str) -> bool {
     if let Some(sub) = rest.strip_prefix("ext4/") {
         return !sub.is_empty() && ext4::is_dir(sub);
     }
-    matches!(rest, "initfs" | "fat" | "ext4" | "dev")
+    matches!(
+        rest,
+        "initfs" | "fat" | "ext4" | "dev" | "proc" | "proc/self"
+    )
 }
 
 pub fn stat(path: &str) -> Option<StatInfo> {
@@ -110,6 +115,40 @@ pub fn stat(path: &str) -> Option<StatInfo> {
             mode: 0x81A4,
             nlink: 1,
             size: initfs::data(index).len() as u64,
+        });
+    }
+    if let Some(sub) = rest.strip_prefix("proc/") {
+        let kind = match sub {
+            "meminfo" => 1u8,
+            "self/cmdline" => 2,
+            "self/maps" => 3,
+            "self/exe" => 4,
+            _ => 0,
+        };
+        if kind == 0 {
+            return None;
+        }
+        return Some(StatInfo {
+            ino: kind as u64 + 40,
+            mode: 0x81A4,
+            nlink: 1,
+            size: crate::process::procfs_size(kind),
+        });
+    }
+    if matches!(rest, "dev/null" | "dev/zero" | "dev/random" | "dev/urandom") {
+        return Some(StatInfo {
+            ino: 30 + (rest.len() as u64),
+            mode: 0x21B6,
+            nlink: 1,
+            size: 0,
+        });
+    }
+    if matches!(rest, "proc" | "proc/self") {
+        return Some(StatInfo {
+            ino: 9,
+            mode: 0x41ED,
+            nlink: 1,
+            size: 0,
         });
     }
     if matches!(rest, "initfs" | "fat" | "ext4" | "dev") {
@@ -217,6 +256,18 @@ pub fn stat_source(source: &FileSource) -> Option<StatInfo> {
             nlink: 1,
             size: 0,
         }),
+        FileSource::Proc(kind) => Some(StatInfo {
+            ino: *kind as u64 + 40,
+            mode: 0x81A4,
+            nlink: 1,
+            size: crate::process::procfs_size(*kind),
+        }),
+        FileSource::Dev(_) => Some(StatInfo {
+            ino: 35,
+            mode: 0x21B6,
+            nlink: 1,
+            size: 0,
+        }),
         _ => None,
     }
 }
@@ -228,6 +279,12 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
     }
     if path == "dev" {
         return Some(FileSource::Dir(String::from("/dev")));
+    }
+    if path == "proc" {
+        return Some(FileSource::Dir(String::from("/proc")));
+    }
+    if path == "proc/self" {
+        return Some(FileSource::Dir(String::from("/proc/self")));
     }
     if path == "initfs" {
         return Some(FileSource::Dir(String::from("/initfs")));
@@ -268,8 +325,23 @@ pub fn open(path: &str, create: bool) -> Option<FileSource> {
         } else {
             None
         }
-    } else if path == "dev/tty" {
-        Some(FileSource::Tty)
+    } else if let Some(rest) = path.strip_prefix("proc/") {
+        match rest {
+            "meminfo" => Some(FileSource::Proc(1)),
+            "self/cmdline" => Some(FileSource::Proc(2)),
+            "self/maps" => Some(FileSource::Proc(3)),
+            "self/exe" => Some(FileSource::Proc(4)),
+            _ => None,
+        }
+    } else if let Some(rest) = path.strip_prefix("dev/") {
+        match rest {
+            "tty" => Some(FileSource::Tty),
+            "null" => Some(FileSource::Dev(1)),
+            "zero" => Some(FileSource::Dev(2)),
+            "random" => Some(FileSource::Dev(3)),
+            "urandom" => Some(FileSource::Dev(4)),
+            _ => None,
+        }
     } else {
         None
     }
@@ -300,6 +372,33 @@ pub fn read(source: &FileSource, offset: usize, buf: &mut [u8], nonblock: bool) 
         FileSource::PipeRead(id) => pipe::read(*id, buf, nonblock),
         FileSource::Epoll(_) => 0,
         FileSource::PipeWrite(_) => 0,
+        FileSource::Proc(kind) => {
+            let Some(content) = crate::process::procfs_content(*kind) else {
+                return 0;
+            };
+            if offset >= content.len() {
+                return 0;
+            }
+            let count = buf.len().min(content.len() - offset);
+            buf[..count].copy_from_slice(&content[offset..offset + count]);
+            count as i64
+        }
+        FileSource::Dev(1) => 0,
+        FileSource::Dev(2) => {
+            buf.fill(0);
+            buf.len() as i64
+        }
+        FileSource::Dev(3) | FileSource::Dev(4) => {
+            let mut seed = crate::arch::time::rand_u64();
+            for byte in buf.iter_mut() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *byte = (seed >> 24) as u8;
+            }
+            buf.len() as i64
+        }
+        FileSource::Dev(_) => 0,
     }
 }
 
@@ -329,6 +428,9 @@ pub fn write(source: &mut FileSource, offset: usize, buf: &[u8], nonblock: bool)
         }
         FileSource::Ext4(path) => ext4::write(path, offset as u64, buf),
         FileSource::PipeWrite(id) => pipe::write(*id, buf, nonblock).max(0) as usize,
+        FileSource::Dev(1) | FileSource::Dev(2) | FileSource::Dev(3) | FileSource::Dev(4) => {
+            buf.len()
+        }
         _ => 0,
     }
 }
@@ -338,6 +440,8 @@ pub fn size(source: &FileSource) -> Option<u64> {
         FileSource::Initfs(index) => Some(initfs::data(*index).len() as u64),
         FileSource::Fat { size, .. } => Some(*size as u64),
         FileSource::Ext4(path) => ext4::size(path),
+        FileSource::Proc(kind) => Some(crate::process::procfs_size(*kind)),
+        FileSource::Dev(_) => Some(0),
         _ => None,
     }
 }

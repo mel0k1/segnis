@@ -1286,6 +1286,11 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
         Ok(env) => env,
         Err(errno) => return errno,
     };
+    let mut cmdline = alloc::vec::Vec::new();
+    for arg in &args {
+        cmdline.extend_from_slice(arg);
+        cmdline.push(0);
+    }
     let me = current_process();
     process::prepare_exec(me);
     let Some(info) = crate::user::load(&bytes, me) else {
@@ -1313,6 +1318,7 @@ fn sys_execve(frame: *mut u64, path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> i
     let Some(new_rsp) = process::write_exec_stack(me, &args, &env, &auxv, path.as_bytes()) else {
         return ENOEXEC;
     };
+    process::set_exec_info(me, &path, &cmdline);
     unsafe {
         frame.add(12).write(0);
         frame.add(14).write(info.entry);

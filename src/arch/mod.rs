@@ -8,6 +8,7 @@ pub mod madt;
 pub mod mmio;
 pub mod pci;
 pub mod percpu;
+pub mod pfault;
 pub mod pic;
 pub mod pit;
 pub mod smp;

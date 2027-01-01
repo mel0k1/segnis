@@ -12,6 +12,20 @@ pub fn tick() {
     TICKS.fetch_add(1, Ordering::Relaxed);
 }
 
+static RAND_STATE: AtomicU64 = AtomicU64::new(0);
+
+pub fn rand_u64() -> u64 {
+    let mut state = RAND_STATE.load(Ordering::Relaxed);
+    if state == 0 {
+        state = (rdtsc() << 24) ^ (ticks() << 8) ^ 0x9E37_79B9_7F4A_7C15 | 1;
+    }
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    RAND_STATE.store(state, Ordering::Relaxed);
+    state
+}
+
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }

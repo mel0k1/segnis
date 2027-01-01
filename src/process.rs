@@ -75,8 +75,12 @@ pub struct Process {
     space: AddressSpace,
     fds: [Option<OpenFile>; MAX_FDS],
     heap_top: u64,
-    vmas: [Vma; 8],
+    vmas: [Vma; 16],
     vma_count: usize,
+    exe_name: alloc::string::String,
+    cmdline: alloc::vec::Vec<u8>,
+    heap_base: u64,
+    mmap_base: u64,
     alive: bool,
     exited: bool,
     exit_code: u32,
@@ -89,13 +93,13 @@ pub struct Process {
     itimers: [(u64, u64); 3],
 }
 
-pub const fn empty_vmas() -> [Vma; 8] {
+pub const fn empty_vmas() -> [Vma; 16] {
     [Vma {
         start: 0,
         end: 0,
         prot: 0,
         shared: false,
-    }; 8]
+    }; 16]
 }
 
 pub const fn empty_handlers() -> [SigEntry; 64] {
@@ -135,6 +139,10 @@ impl Process {
             sig_pending: 0,
             sig_blocked: 0,
             signal_death: 0,
+            exe_name: alloc::string::String::new(),
+            cmdline: Vec::new(),
+            heap_base: 0,
+            mmap_base: 0,
             cwd: alloc::string::String::new(),
             itimers: [(0, 0); 3],
         }
@@ -177,6 +185,10 @@ pub fn alloc_process() -> Option<usize> {
                 sig_pending: 0,
                 sig_blocked: 0,
                 signal_death: 0,
+                exe_name: alloc::string::String::new(),
+                cmdline: Vec::new(),
+                heap_base: HEAP_BASE,
+                mmap_base: MMAP_BASE,
                 cwd: alloc::string::String::new(),
                 itimers: [(0, 0); 3],
             };
@@ -206,6 +218,8 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
             handlers,
             blocked,
             cwd,
+            heap_base,
+            mmap_base,
         ) = unsafe {
             let parent = &*PROCESSES[parent_handle].0.get();
             (
@@ -220,6 +234,8 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 parent.sig_handlers,
                 parent.sig_blocked,
                 parent.cwd.clone(),
+                parent.heap_base,
+                parent.mmap_base,
             )
         };
         unsafe {
@@ -241,13 +257,17 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 sig_pending: 0,
                 sig_blocked: blocked,
                 signal_death: 0,
+                exe_name: alloc::string::String::new(),
+                cmdline: Vec::new(),
+                heap_base,
+                mmap_base,
                 cwd,
                 itimers: [(0, 0); 3],
             };
         }
         let src = unsafe { (*PROCESSES[parent_handle].0.get()).space.pml4_frame() };
         if let Some(src) = src {
-            copy_user_space(src, child);
+            copy_user_space(src, parent_handle, child);
         }
         map_shared_vmas(parent_handle, child);
         info!(
@@ -266,8 +286,17 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
     })
 }
 
-fn copy_user_space(src: PhysFrame<Size4KiB>, child: usize) {
+fn copy_user_space(src: PhysFrame<Size4KiB>, parent_handle: usize, child: usize) {
     let hhdm = paging::hhdm_offset();
+    let shared: Vec<(u64, u64)> = {
+        let parent = unsafe { &*PROCESSES[parent_handle].0.get() };
+        parent.vmas[..parent.vma_count]
+            .iter()
+            .filter(|vma| vma.shared)
+            .map(|vma| (vma.start, vma.end))
+            .collect()
+    };
+    let mut demoted: Vec<u64> = Vec::new();
     unsafe {
         let pml4 = &*((hhdm + src.start_address().as_u64()) as *const PageTable);
         for i in 0..256 {
@@ -287,31 +316,57 @@ fn copy_user_space(src: PhysFrame<Size4KiB>, child: usize) {
                     if !e.flags().contains(PageTableFlags::PRESENT) {
                         continue;
                     }
-                    let pt = &*((hhdm + e.addr().as_u64()) as *const PageTable);
+                    let pt_phys = e.addr().as_u64();
+                    let pt = &*((hhdm + pt_phys) as *const PageTable);
                     for l in 0..512 {
                         let entry: PageTableEntry = (*pt)[l].clone();
                         if !entry.flags().contains(PageTableFlags::PRESENT) {
                             continue;
                         }
-                        let Some(frame) = frame::alloc() else {
-                            return;
-                        };
-                        let src_bytes = (hhdm + entry.addr().as_u64()) as *const u8;
-                        let dst_bytes = (hhdm + frame.start_address().as_u64()) as *mut u8;
-                        core::ptr::copy_nonoverlapping(src_bytes, dst_bytes, 0x1000);
                         let virt = VirtAddr::new(
                             ((i as u64) << 39)
                                 | ((j as u64) << 30)
                                 | ((k as u64) << 21)
                                 | ((l as u64) << 12),
                         );
+                        if shared
+                            .iter()
+                            .any(|(start, end)| virt.as_u64() >= *start && virt.as_u64() < *end)
+                        {
+                            continue;
+                        }
+                        let mut flags = entry.flags();
+                        if flags.contains(PageTableFlags::WRITABLE) {
+                            flags.remove(PageTableFlags::WRITABLE);
+                            let slot = ((hhdm + pt_phys) as *mut u64).add(l);
+                            *slot &= !2u64;
+                            demoted.push(virt.as_u64());
+                        }
+                        let frame = PhysFrame::<Size4KiB>::containing_address(entry.addr());
+                        let child_mapper = (*PROCESSES[child].0.get())
+                            .space
+                            .mapper()
+                            .expect("child mapper");
+                        if child_mapper
+                            .translate_page(
+                                x86_64::structures::paging::Page::<Size4KiB>::containing_address(
+                                    virt,
+                                ),
+                            )
+                            .is_ok()
+                        {
+                            continue;
+                        }
                         (*PROCESSES[child].0.get())
                             .space
-                            .map_user_page(virt, frame, entry.flags());
+                            .map_user_page(virt, frame, flags);
                     }
                 }
             }
         }
+    }
+    for virt in demoted {
+        x86_64::instructions::tlb::flush(VirtAddr::new(virt));
     }
 }
 
@@ -336,6 +391,15 @@ fn map_shared_vmas(parent_handle: usize, child: usize) {
                 VirtAddr::new(cursor),
             );
             if let Ok(frame) = mapper.translate_page(page) {
+                let child_mapper = unsafe {
+                    (*PROCESSES[child].0.get())
+                        .space
+                        .mapper()
+                        .expect("shared child mapper")
+                };
+                if child_mapper.translate_page(page).is_ok() {
+                    continue;
+                }
                 unsafe {
                     (*PROCESSES[child].0.get()).space.map_user_page(
                         VirtAddr::new(cursor),
@@ -401,7 +465,10 @@ pub fn prepare_exec(handle: usize) {
     unsafe {
         let process = &mut *PROCESSES[handle].0.get();
         process.space = space;
-        process.heap_top = HEAP_BASE;
+        let rand = crate::arch::time::rand_u64();
+        process.heap_base = HEAP_BASE + (rand % 512) * 0x10000;
+        process.mmap_base = MMAP_BASE + ((rand >> 16) % 8192) * 0x1000;
+        process.heap_top = process.heap_base;
         process.vma_count = 0;
     }
     activate(handle);
@@ -658,6 +725,108 @@ pub fn read_user_mem(handle: usize, virt: u64, length: usize) -> Option<Vec<u8>>
         offset += count;
     }
     Some(result)
+}
+
+pub fn set_exec_info(handle: usize, exe_name: &str, cmdline: &[u8]) {
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    process.exe_name = alloc::string::String::from(exe_name);
+    process.cmdline = cmdline.to_vec();
+}
+
+#[allow(dead_code)]
+pub fn exe_of(handle: usize) -> alloc::string::String {
+    unsafe { (*PROCESSES[handle].0.get()).exe_name.clone() }
+}
+
+#[allow(dead_code)]
+pub fn cmdline_of(handle: usize) -> Vec<u8> {
+    unsafe { (*PROCESSES[handle].0.get()).cmdline.clone() }
+}
+
+pub fn add_vma(handle: usize, start: u64, end: u64, prot: u8) -> bool {
+    let _guard = POOL_LOCK.lock();
+    let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    if start >= end || process.vma_count == process.vmas.len() {
+        return false;
+    }
+    process.vmas[process.vma_count] = Vma {
+        start,
+        end,
+        prot,
+        shared: false,
+    };
+    process.vma_count += 1;
+    true
+}
+
+pub fn vma_writable_at(handle: usize, virt: u64) -> bool {
+    let process = unsafe { &*PROCESSES[handle].0.get() };
+    process.vmas[..process.vma_count]
+        .iter()
+        .any(|vma| virt >= vma.start && virt < vma.end && vma.prot & 2 != 0)
+}
+
+pub fn set_signal_death(handle: usize, sig: u8) {
+    unsafe { (*PROCESSES[handle].0.get()).signal_death = sig };
+}
+
+pub fn procfs_content(kind: u8) -> Option<Vec<u8>> {
+    let me = crate::task::current_process();
+    let process = unsafe { &*PROCESSES[me].0.get() };
+    match kind {
+        1 => {
+            let total = frame::total_frames() * 4;
+            let used = frame::used_frames() * 4;
+            Some(
+                alloc::format!(
+                    "MemTotal: {} kB\nMemFree: {} kB\nMemUsed: {} kB\n",
+                    total,
+                    total.saturating_sub(used),
+                    used
+                )
+                .into_bytes(),
+            )
+        }
+        2 => Some(process.cmdline.clone()),
+        3 => {
+            let mut text = alloc::string::String::new();
+            for vma in process.vmas[..process.vma_count].iter() {
+                let perms = alloc::format!(
+                    "{}{}{}p",
+                    if vma.prot & 1 != 0 { 'r' } else { '-' },
+                    if vma.prot & 2 != 0 { 'w' } else { '-' },
+                    if vma.prot & 4 != 0 { 'x' } else { '-' }
+                );
+                let label = if vma.start == process.heap_base {
+                    "[heap]"
+                } else if vma.end == crate::user::USER_STACK_TOP {
+                    "[stack]"
+                } else {
+                    ""
+                };
+                text.push_str(&alloc::format!(
+                    "{:016x}-{:016x} {} 00000000 00:00 0 {}\n",
+                    vma.start,
+                    vma.end,
+                    perms,
+                    label
+                ));
+            }
+            Some(text.into_bytes())
+        }
+        4 => {
+            let mut bytes = process.exe_name.clone().into_bytes();
+            bytes.push(0);
+            Some(bytes)
+        }
+        _ => None,
+    }
+}
+
+pub fn procfs_size(kind: u8) -> u64 {
+    procfs_content(kind)
+        .map(|bytes| bytes.len() as u64)
+        .unwrap_or(0)
 }
 
 pub fn pgid_of(handle: usize) -> u64 {
@@ -1060,20 +1229,36 @@ pub fn close(handle: usize, fd: u64) -> i64 {
 
 pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
+    let base = if process.heap_base == 0 {
+        HEAP_BASE
+    } else {
+        process.heap_base
+    };
     let target = addr.as_u64() & !0xfff;
-    if !(HEAP_BASE..HEAP_LIMIT).contains(&target) {
+    if !(base..HEAP_LIMIT).contains(&target) {
         return process.heap_top;
     }
-    if process.vma_count == 0 {
-        process.vmas[0] = Vma {
-            start: HEAP_BASE,
-            end: HEAP_BASE,
+    let mut heap_slot = usize::MAX;
+    for (index, vma) in process.vmas[..process.vma_count].iter().enumerate() {
+        if vma.start == base {
+            heap_slot = index;
+            break;
+        }
+    }
+    if heap_slot == usize::MAX {
+        if process.vma_count == process.vmas.len() {
+            return process.heap_top;
+        }
+        heap_slot = process.vma_count;
+        process.vmas[heap_slot] = Vma {
+            start: base,
+            end: base,
             prot: 3,
             shared: false,
         };
-        process.vma_count = 1;
+        process.vma_count += 1;
     }
-    let heap_end = process.vmas[0].end;
+    let heap_end = process.vmas[heap_slot].end;
     if target > heap_end {
         let mut cursor = heap_end;
         while cursor < target {
@@ -1090,7 +1275,7 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
             );
             cursor += 0x1000;
         }
-        process.vmas[0].end = cursor;
+        process.vmas[heap_slot].end = cursor;
     } else if target < heap_end {
         let mut cursor = heap_end;
         while cursor > target {
@@ -1101,9 +1286,9 @@ pub fn brk(handle: usize, addr: VirtAddr) -> u64 {
                 frame::free(freed);
             }
         }
-        process.vmas[0].end = cursor;
+        process.vmas[heap_slot].end = cursor;
     }
-    process.heap_top = process.vmas[0].end;
+    process.heap_top = process.vmas[heap_slot].end;
     process.heap_top
 }
 
@@ -1120,7 +1305,11 @@ pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, share
         }
         hint
     } else {
-        MMAP_BASE
+        if process.mmap_base == 0 {
+            MMAP_BASE
+        } else {
+            process.mmap_base
+        }
     };
     loop {
         if candidate + pages > MMAP_LIMIT {
@@ -1153,24 +1342,27 @@ pub fn mmap(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, share
         prot: (prot & 7) as u8,
         shared,
     };
-    map_vma(&mut process.space, &vma);
+    if !map_vma(&mut process.space, &vma) {
+        return -12;
+    }
     process.vmas[process.vma_count] = vma;
     process.vma_count += 1;
     candidate as i64
 }
 
-fn map_vma(space: &mut AddressSpace, vma: &Vma) {
+fn map_vma(space: &mut AddressSpace, vma: &Vma) -> bool {
     let flags = vma_flags(vma.prot);
     let mut cursor = vma.start;
     while cursor < vma.end {
         let Some(frame) = frame::alloc() else {
-            return;
+            return false;
         };
         space.map_user_page(VirtAddr::new(cursor), frame, flags);
         let zero = paging::phys_to_virt(frame.start_address());
         unsafe { core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000) };
         cursor += 0x1000;
     }
+    true
 }
 
 fn vma_flags(prot: u8) -> PageTableFlags {

@@ -1,5 +1,5 @@
 use goblin::elf::Elf;
-use goblin::elf::program_header::{PF_W, PF_X, PT_LOAD};
+use goblin::elf::program_header::{PF_R, PF_W, PF_X, PT_LOAD};
 use log::info;
 use x86_64::VirtAddr;
 use x86_64::structures::paging::{Mapper, Page, PageTableFlags, Size4KiB};
@@ -21,7 +21,7 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
     let mut mapper = space.mapper().expect("process mapper");
     let elf = Elf::parse(image).ok()?;
     let base = if elf.header.e_type == goblin::elf::header::ET_DYN {
-        0x400000
+        0x400000 + (crate::arch::time::rand_u64() % 32) * 0x200000
     } else {
         0
     };
@@ -48,6 +48,10 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
         let copy_flags = flags | PageTableFlags::WRITABLE;
         let vstart = (base + ph.p_vaddr) & !0xfff;
         let vend = (base + ph.p_vaddr + ph.p_memsz + 0xfff) & !0xfff;
+        let prot = ((ph.p_flags & PF_R != 0) as u8)
+            | (((ph.p_flags & PF_W != 0) as u8) << 1)
+            | (((ph.p_flags & PF_X != 0) as u8) << 2);
+        process::add_vma(process_handle, vstart, vend, prot);
         let mut page = vstart;
         while page < vend {
             let frame = frame::alloc()?;
@@ -78,6 +82,12 @@ pub fn load(image: &[u8], process_handle: usize) -> Option<ExecInfo> {
         | PageTableFlags::USER_ACCESSIBLE
         | PageTableFlags::NO_EXECUTE;
     const STACK_PAGES: u64 = 64;
+    process::add_vma(
+        process_handle,
+        USER_STACK_TOP - STACK_PAGES * 0x1000,
+        USER_STACK_TOP,
+        3,
+    );
     let mut stack_cursor = USER_STACK_TOP - STACK_PAGES * 0x1000;
     while stack_cursor < USER_STACK_TOP {
         let frame = frame::alloc()?;

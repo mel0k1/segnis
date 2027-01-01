@@ -245,6 +245,10 @@ fn free_global(frame: PhysFrame<Size4KiB>) {
     })
 }
 
+pub fn total_frames() -> u64 {
+    TOTAL_FRAMES.load(Ordering::Relaxed)
+}
+
 pub fn used_frames() -> u64 {
     USED_FRAMES.load(Ordering::Relaxed)
 }

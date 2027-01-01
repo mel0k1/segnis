@@ -1186,7 +1186,47 @@ threads_parent:
     lea threads_ok(%rip), %rsi
     mov $12, %rdx
     syscall
+
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je fault_child
+fault_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_fault
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_fault
+    mov $1, %rax
+    mov $1, %rdi
+    lea fault_ok(%rip), %rsi
+    mov $12, %rdx
+    syscall
     jmp exec_final_exit
+fault_child:
+    lea faultpath(%rip), %rdi
+    lea faultargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $45, %rdi
+    syscall
+
+fail_fault:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_fault(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $45, %rdi
+    syscall
+
 threads_child:
     lea threadspath(%rip), %rdi
     lea threadsargv(%rip), %rsi
@@ -1906,6 +1946,15 @@ bad_musl:
 threadsargv:
     .quad threadspath
     .quad 0
+faultargv:
+    .quad faultpath
+    .quad 0
+faultpath:
+    .asciz "/ext4/FAULT.BIN"
+fault_ok:
+    .ascii "fault ok\n"
+bad_fault:
+    .ascii "bad fault\n"
 threads_ok:
     .ascii "threads ok\n"
 threadspath:

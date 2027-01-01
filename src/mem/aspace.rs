@@ -77,10 +77,19 @@ impl AddressSpace {
         let mut mapper = self.mapper().expect("no address space");
         let page = Page::<Size4KiB>::containing_address(virt);
         unsafe {
-            mapper
-                .map_to(page, frame, flags, &mut frame::Adapter)
-                .expect("user map")
-                .flush();
+            match mapper.map_to(page, frame, flags, &mut frame::Adapter) {
+                Ok(flush) => flush.flush(),
+                Err(x86_64::structures::paging::mapper::MapToError::PageAlreadyMapped(
+                    existing,
+                )) => {
+                    log::warn!(
+                        "map_user_page skip {:#x} already {:#x}",
+                        virt,
+                        existing.start_address().as_u64()
+                    );
+                }
+                Err(error) => panic!("user map {error:?} at {virt:?}"),
+            }
         }
     }
 }
