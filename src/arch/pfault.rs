@@ -88,6 +88,7 @@ fn cow_copy(virt: u64) -> bool {
             .expect("cow map")
             .flush();
     }
+    crate::process::relax_parent_flags(virt, writable_flags());
     true
 }
 
@@ -122,6 +123,7 @@ fn grow_stack(virt: u64) -> bool {
             let zero = paging::phys_to_virt(new_frame.start_address());
             core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000);
         }
+        crate::process::relax_parent_flags(cursor, writable_flags() | PageTableFlags::NO_EXECUTE);
         cursor += 0x1000;
     }
     true
@@ -222,7 +224,7 @@ pub fn pfault_handler(regs: *mut u64, cpu: *mut u64) -> i64 {
         }
         crate::arch::idt::kernel_fault_log(rip, cs, address, err);
     }
-    if is_write && err & 1 == 0 && crate::process::vma_any_at(proc, address) {
+    if is_write && err & 1 == 0 && crate::process::vma_writable_at(proc, address) {
         let space = crate::process::space_of(proc);
         if let Some(mut mapper) = space.mapper() {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address & !0xfff));
@@ -242,6 +244,7 @@ pub fn pfault_handler(regs: *mut u64, cpu: *mut u64) -> i64 {
                     let zero = paging::phys_to_virt(zero_frame.start_address());
                     core::ptr::write_bytes(zero.as_u64() as *mut u8, 0, 0x1000);
                 }
+                crate::process::relax_parent_flags(address, writable_flags());
                 return 0;
             }
         }
@@ -249,6 +252,16 @@ pub fn pfault_handler(regs: *mut u64, cpu: *mut u64) -> i64 {
     if grow_stack(address) {
         return 0;
     }
+    log::info!(
+        "pfault segv proc {} cs {:#x} rip {:#x} va {:#x} err {:#x} {} {}",
+        proc,
+        cs,
+        rip,
+        address,
+        err,
+        crate::process::vma_desc(proc, address),
+        crate::mem::aspace::describe_pte(address)
+    );
     let (handler, restorer) = task::task_sigsegv_handler(proc);
     if handler > 1 {
         let built = build_segv_frame(user_rsp, regs, cpu, address, err, handler, restorer);
