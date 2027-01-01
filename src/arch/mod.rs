@@ -14,6 +14,7 @@ pub mod pit;
 pub mod smp;
 pub mod syscall;
 pub mod time;
+pub mod vdso;
 
 use core::arch::asm;
 
