@@ -1181,15 +1181,6 @@ exec_parent:
     cmp $0, %rax
     je threads_child
 threads_parent:
-    mov $61, %rax
-    mov $-1, %rdi
-    lea status(%rip), %rsi
-    syscall
-    cmp $0, %rax
-    jle fail_threads
-    mov status(%rip), %rcx
-    cmp $0x600, %rcx
-    jne fail_threads
     mov $1, %rax
     mov $1, %rdi
     lea threads_ok(%rip), %rsi

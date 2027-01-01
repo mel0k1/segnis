@@ -103,6 +103,7 @@ jobs:
           grep -q "timerfd ok" serial.log || { echo "timerfd marker missing"; exit 1; }
           grep -q "alarm ok" serial.log || { echo "alarm marker missing"; exit 1; }
           grep -q "time ok" serial.log || { echo "time marker missing"; exit 1; }
+          grep -q "threads ok" serial.log || { echo "threads marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
           grep -q "tty close ok" serial.log || { echo "tty close marker missing"; exit 1; }
