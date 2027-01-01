@@ -1231,41 +1231,6 @@ exec_child:
     mov $13, %rdi
     syscall
 
-    mov $57, %rax
-    syscall
-    cmp $0, %rax
-    je threads_child
-threads_parent:
-    mov $61, %rax
-    mov $-1, %rdi
-    lea status(%rip), %rsi
-    syscall
-    cmp $0, %rax
-    jle fail_threads
-    mov status(%rip), %rcx
-    cmp $0x600, %rcx
-    jne fail_threads
-    mov $1, %rax
-    mov $1, %rdi
-    lea threads_ok(%rip), %rsi
-    mov $12, %rdx
-    syscall
-    jmp groups_start
-threads_child:
-    lea threadspath(%rip), %rdi
-    lea threadsargv(%rip), %rsi
-    lea muslenv(%rip), %rdx
-    mov $59, %rax
-    syscall
-    mov $60, %rax
-    mov $40, %rdi
-    syscall
-
-fail_threads:
-    mov $1, %rax
-    mov $1, %rdi
-    lea bad_threads(%rip), %rsi
-    mov $12, %rdx
     syscall
     mov $60, %rax
     mov $40, %rdi
