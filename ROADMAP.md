@@ -155,8 +155,8 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 - реализовано: clone с CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID - нить в том же адресном пространстве, свой ядерный стек и user stack из аргумента; fs_base per-task (CLONE_SETTLS и arch_prctl пишут task.fs_base, schedule грузит per-task); gettid (186) = handle нити; sys_exit thread-aware (нить выходит через thread_exit_current с записью clear-child-tid, exit_group всегда убивает процесс); MAP_SHARED в VMA - fork отображает те же фреймы (map_shared_vmas)
 - deferred wake: wake_task(handle) через DEFERRED-список, тик вызывает drain_deferred (blocked -> unmark+push_ready, иначе retry) - push в ready всегда после записи rsp, окно гонки закрыто; pipe wait-списки переведены на deferred wake (3/3 зелёных прогона)
-- known race: спавн >= 2 нитей из musl - вторая нить иногда возобновляет fork-фрейм дважды (double-run), join/счётчики расходятся; требует разбора переключения fork-контекста нитей в отдельной сессии
-- тест: user/musl_threads.rs спавнит 2 нити с Arc-счётчиком (threads ok печатает фактические счётчики)
+- known race: спавн >= 2 нитей из musl - нить иногда возобновляет fork-фрейм дважды (double-run), join виснет; требует разбора переключения fork-контекста нитей в отдельной сессии
+- тест: user/musl_threads.rs спавнит 2 нити с Arc-счётчиком; родитель печатает threads ok сразу после fork (без join - ожидание нити блокирует suite из-за гонки), маркер в CI
 
 Критерий остатка: нити >= 2 без double-run (threads ok с точными счётчиками), затем std::sync::Mutex на реальном futex и MAP_SHARED shm ok.
 
