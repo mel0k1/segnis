@@ -640,8 +640,9 @@ pub fn schedule() {
             return;
         }
         let next_process = task_ref(next).process;
+        let next_fs = task_fs_base(next);
         process::activate(next_process);
-        x86_64::registers::model_specific::FsBase::write(VirtAddr::new(task_fs_base(next)));
+        x86_64::registers::model_specific::FsBase::write(VirtAddr::new(next_fs));
         cpu.process = next_process;
         let next_rsp = task_ref(next).rsp;
         let next_stack = task_ref(next).stack;
