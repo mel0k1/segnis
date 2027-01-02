@@ -203,7 +203,9 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - стресс: user/musl_stress.rs - 150 итераций fork + ext4-запись + чтение обратно + wait4 + mmap/munmap каждые 16; маркеры fuzz ok/frames ok/stress ok в CI
 - канонический user-лимит закрыл панику "virtual address must be sign extended" на syscall с неканоническими указателями
 
-## этап 18 - glibc userspace (эксперимент)
+## этап 18 - glibc userspace (эксперимент - переносится)
+- проба: статический glibc-бинарник собирается и кладётся в образ; динамический (ld-linux + libc.so.6 2MB) переполняет единственную группу ext4 (драйвер работает только с группой 0, bitmap exhausted) - нужны multigroup ext4 + free_user_frames при reap (сейчас CoW-зависим, черновик в git-истории commit bef области 17dd72628)
+- kernel-заготовки для glibc уже есть: set_robust_list/rseq stub, clone3 -> ENOSYS (fallback на clone), lib64 redirect в vfs
 
 Критерий: fuzzing не находит паник ядра; stress 150 итераций без mismatch.
 
