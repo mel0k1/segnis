@@ -111,11 +111,23 @@ fn main() {
     );
     let vdso_clock = 0x7ff0_0000_0000u64;
     let fn_addr = vdso_sym(vdso_clock, "__vdso_clock_gettime");
-    let vdso_clock_gettime: extern "C" fn(i64, *mut u64) -> i64 =
-        unsafe { core::mem::transmute(fn_addr) };
-    let mut vts = [0u64; 2];
-    let vret = vdso_clock_gettime(1, vts.as_mut_ptr());
-    println!("vdso probe ret {} sec {} nsec {}", vret, vts[0], vts[1]);
+    let mut prologue = [0u8; 8];
+    unsafe {
+        for (index, byte) in prologue.iter_mut().enumerate() {
+            *byte = ((fn_addr + index as u64) as *const u8).read_volatile();
+        }
+    }
+    let known = prologue.starts_with(&[0xF3, 0x0F, 0x1E, 0xFA])
+        || prologue[0] == 0x55
+        || (prologue[0] == 0x48 && prologue[1] == 0x8d);
+    println!("vdso probe addr {:#x} bytes {:02x?}", fn_addr, prologue);
+    if known {
+        let vdso_clock_gettime: extern "C" fn(i64, *mut u64) -> i64 =
+            unsafe { core::mem::transmute(fn_addr) };
+        let mut vts = [0u64; 2];
+        let vret = vdso_clock_gettime(1, vts.as_mut_ptr());
+        println!("vdso probe ret {} sec {} nsec {}", vret, vts[0], vts[1]);
+    }
     let mut ts = [0u64; 2];
     let code: i64;
     unsafe {
