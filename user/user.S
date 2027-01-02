@@ -1305,7 +1305,53 @@ dyn_parent:
     mov status(%rip), %rcx
     cmp $0, %rcx
     jne fail_dyn
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je fuzz_child
+fuzz_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_fuzz
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_fuzz
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je stress_child
+stress_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_stress
+    mov status(%rip), %rcx
+    cmp $0, %rcx
+    jne fail_stress
     jmp exec_final_exit
+fail_fuzz:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_fuzz(%rip), %rsi
+    mov $10, %rdx
+    syscall
+    mov $60, %rax
+    mov $49, %rdi
+    syscall
+fail_stress:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_stress(%rip), %rsi
+    mov $13, %rdx
+    syscall
+    mov $60, %rax
+    mov $50, %rdi
+    syscall
 fail_dyn:
     mov $1, %rax
     mov $1, %rdi
@@ -1323,6 +1369,24 @@ dyn_child:
     syscall
     mov $60, %rax
     mov $48, %rdi
+    syscall
+fuzz_child:
+    lea fuzzpath(%rip), %rdi
+    lea fuzzargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $49, %rdi
+    syscall
+stress_child:
+    lea stresspath(%rip), %rdi
+    lea stressargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $50, %rdi
     syscall
 fault_child:
     lea faultpath(%rip), %rdi
@@ -2112,6 +2176,20 @@ unixpath:
     .asciz "/ext4/UNIX.BIN"
 dynpath:
     .asciz "/ext4/bin/busybox"
+fuzzpath:
+    .asciz "/ext4/FZ.BIN"
+stresspath:
+    .asciz "/ext4/STRESS.BIN"
+fuzzargv:
+    .quad fuzzpath
+    .quad 0
+stressargv:
+    .quad stresspath
+    .quad 0
+bad_fuzz:
+    .ascii "bad fuzz\n"
+bad_stress:
+    .ascii "bad stress\n"
 dynargv:
     .quad dynarg0
     .quad dynarg1
