@@ -230,6 +230,13 @@ extern "C" fn _start() -> ! {
             );
         }
     }
+    let (tick_max, tick_count) = arch::idt::tick_stats();
+    info!(
+        "frames used {}, tick max {} cycles over {} ticks",
+        mem::frame::used_frames(),
+        tick_max,
+        tick_count
+    );
     arch::qemu_exit(0x10);
 }
 
