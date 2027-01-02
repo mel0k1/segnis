@@ -58,6 +58,10 @@ jobs:
           debugfs -w -R "write TCP.BIN TCP.BIN" ext4.img
           rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_unix.rs -o UNIX.BIN
           debugfs -w -R "write UNIX.BIN UNIX.BIN" ext4.img
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_fuzz.rs -o FZ.BIN
+          debugfs -w -R "write FZ.BIN FZ.BIN" ext4.img
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_stress.rs -o STRESS.BIN
+          debugfs -w -R "write STRESS.BIN STRESS.BIN" ext4.img
           curl -sSL -o mini.tar.gz "https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/x86_64/alpine-minirootfs-3.19.1-x86_64.tar.gz"
           tar xzf mini.tar.gz ./bin/busybox ./lib/ld-musl-x86_64.so.1
           cp lib/ld-musl-x86_64.so.1 libc.musl-x86_64.so.1
@@ -127,6 +131,9 @@ jobs:
           grep -q "tcp user ok" serial.log || { echo "tcp user marker missing"; exit 1; }
           grep -q "unix ok" serial.log || { echo "unix marker missing"; exit 1; }
           grep -q "dyn ok" serial.log || { echo "dyn marker missing"; exit 1; }
+          grep -q "fuzz ok" serial.log || { echo "fuzz marker missing"; exit 1; }
+          grep -q "frames ok" serial.log || { echo "frames marker missing"; exit 1; }
+          grep -q "stress ok" serial.log || { echo "stress marker missing"; exit 1; }
           grep -q "vdso ok" serial.log || { echo "vdso marker missing"; exit 1; }
           grep -q "tty read ok" serial.log || { echo "tty read marker missing"; exit 1; }
           grep -q "tty write ok" serial.log || { echo "tty write marker missing"; exit 1; }
