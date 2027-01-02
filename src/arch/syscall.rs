@@ -1112,7 +1112,14 @@ fn sys_mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: u64, foff: u64) -
         }
         return result;
     }
-    log::info!("mmap fd {} foff {:#x} len {:#x} prot {:#x} -> {:#x}", fd, foff, length, prot, result);
+    log::info!(
+        "mmap fd {} foff {:#x} len {:#x} prot {:#x} -> {:#x}",
+        fd,
+        foff,
+        length,
+        prot,
+        result
+    );
     let source = match process::fd_source(me, fd) {
         Some(source) => source,
         None => return result,
