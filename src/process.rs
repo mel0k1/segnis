@@ -1103,6 +1103,7 @@ pub fn file_flags_set(handle: usize, fd: u64, flags: u32) -> bool {
     true
 }
 
+#[allow(dead_code)]
 pub fn file_flags_add(handle: usize, fd: u64, flags: u32) -> Option<u64> {
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let mut file = process.fds.get(fd as usize)?.as_ref()?.clone();
