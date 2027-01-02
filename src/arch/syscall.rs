@@ -83,7 +83,7 @@ unsafe extern "C" {
 const SYSRET_FMASK: u64 = 0x0025_7fd5;
 const ENOSYS: i64 = -38;
 const EFAULT: i64 = -14;
-const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
+const USER_SPACE_END: u64 = 0x0000_7fff_ffff_f000;
 
 pub fn init_local(cpu: usize) {
     unsafe {
@@ -207,7 +207,12 @@ extern "C" fn sys_dispatch(
         59 => sys_execve(frame, a1, a2, a3),
         60 => sys_exit(a1),
         61 => sys_wait4(a1 as i64, a2),
-        _ => ENOSYS,
+        _ => {
+            if sysno > 0xffff {
+                log::info!("syscall weird {sysno:#x}");
+            }
+            ENOSYS
+        }
     };
     deliver_signals(frame);
     result
@@ -310,7 +315,8 @@ fn sys_clone(frame: *mut u64, flags: u64, stack: u64, ptid: u64, ctid: u64, tls:
 }
 
 fn sys_set_tid_address(ptr: u64) -> i64 {
-    task::task_set_clear_tid(task::current_handle(), ptr);
+    let safe_ptr = if user_range(ptr, 4) { ptr } else { 0 };
+    task::task_set_clear_tid(task::current_handle(), safe_ptr);
     task::current_handle() as i64
 }
 
@@ -326,7 +332,7 @@ fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
             0
         }
         0x1003 => {
-            if !user_range(addr, 8) {
+            if !user_range(addr, 8) || !user_mapped(addr, 8) {
                 return EFAULT;
             }
             unsafe {
@@ -509,7 +515,7 @@ fn sys_copy_file_range(
         None => return EBADF,
     };
     let read_offset: u64 = if off_in != 0 {
-        if !user_range(off_in, 8) {
+        if !user_range(off_in, 8) || !user_mapped(off_in, 8) {
             return EFAULT;
         }
         unsafe { (off_in as *const u64).read_volatile() }
@@ -517,7 +523,7 @@ fn sys_copy_file_range(
         process::fd_offset(me, fd_in).unwrap_or(0)
     };
     let write_offset: u64 = if off_out != 0 {
-        if !user_range(off_out, 8) {
+        if !user_range(off_out, 8) || !user_mapped(off_out, 8) {
             return EFAULT;
         }
         unsafe { (off_out as *const u64).read_volatile() }
@@ -557,7 +563,7 @@ fn sys_copy_file_range(
 }
 
 fn write_timespec(buf: u64, sec: u64, nsec: u64) -> bool {
-    if !user_range(buf, 16) {
+    if !user_range(buf, 16) || !user_mapped(buf, 16) {
         return false;
     }
     unsafe {
@@ -567,8 +573,31 @@ fn write_timespec(buf: u64, sec: u64, nsec: u64) -> bool {
     true
 }
 
+fn user_mapped(buf: u64, count: u64) -> bool {
+    if count == 0 {
+        return true;
+    }
+    let Some(end) = buf.checked_add(count) else {
+        return false;
+    };
+    if !(0x1000..=USER_SPACE_END).contains(&buf) || end > USER_SPACE_END {
+        return false;
+    }
+    let mapper = paging::init(paging::hhdm_offset());
+    let first = buf & !0xfff;
+    let last = (end - 1) & !0xfff;
+    let mut page = first;
+    while page <= last {
+        if mapper.translate_addr(VirtAddr::new(page)).is_none() {
+            return false;
+        }
+        page += 0x1000;
+    }
+    true
+}
+
 fn read_timespec(buf: u64) -> Option<(u64, u64)> {
-    if !user_range(buf, 16) {
+    if !user_range(buf, 16) || !user_mapped(buf, 16) {
         return None;
     }
     unsafe {
@@ -625,7 +654,7 @@ fn sys_gettimeofday(buf: u64, _tz: u64) -> i64 {
 
 fn sys_time(ptr: u64) -> i64 {
     let sec = crate::arch::time::epoch_seconds() as u64;
-    if ptr != 0 && !user_range(ptr, 8) {
+    if ptr != 0 && (!user_range(ptr, 8) || !user_mapped(ptr, 8)) {
         return EFAULT;
     }
     if ptr != 0 {
@@ -791,7 +820,7 @@ fn sys_epoll_ctl(epfd: u64, op: u64, fd: u64, event_ptr: u64) -> i64 {
         return EBADF;
     };
     let (events, data) = if op == 1 || op == 2 {
-        if !user_range(event_ptr, 16) {
+        if !user_range(event_ptr, 16) || !user_mapped(event_ptr, 16) {
             return EFAULT;
         }
         unsafe {
@@ -809,22 +838,29 @@ fn sys_epoll_wait(epfd: u64, events_buf: u64, max: u64, timeout: i64) -> i64 {
     let Some(id) = process::epoll_handle(current_process(), epfd) else {
         return EBADF;
     };
-    if !user_range(events_buf, max * 16) {
+    if !user_range(events_buf, max * 16) || !user_mapped(events_buf, max * 16) {
         return EFAULT;
     }
     crate::fs::epoll::wait(id, current_process(), events_buf, max, timeout)
 }
 
 fn sys_poll(fds_ptr: u64, count: u64) -> i64 {
-    if count == 0 {
-        return 0;
+    if count == 0 || count > 65536 {
+        return if count > 65536 { -22 } else { 0 };
     }
     if !user_range(fds_ptr, count * 8) {
         return EFAULT;
     }
+    let mapper = paging::init(paging::hhdm_offset());
     let me = current_process();
     for index in 0..count as usize {
         let slot = fds_ptr + index as u64 * 8;
+        if mapper
+            .translate_addr(VirtAddr::new(slot & !0xfff))
+            .is_none()
+        {
+            return EFAULT;
+        }
         let fd = unsafe { (slot as *const i32).read_volatile() };
         let valid = (0..8).contains(&fd) && process::fd_open(me, fd as u64);
         if !valid {
@@ -866,6 +902,13 @@ fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
     if !user_range(uaddr, 4) {
         return EFAULT;
     }
+    let mapper = paging::init(paging::hhdm_offset());
+    if mapper
+        .translate_addr(VirtAddr::new(uaddr & !0xfff))
+        .is_none()
+    {
+        return EFAULT;
+    }
     match op & 0x7F {
         0 => {
             let current = unsafe { (uaddr as *const u32).read_volatile() };
@@ -873,6 +916,12 @@ fn sys_futex(uaddr: u64, op: u64, val: u64) -> i64 {
                 return EAGAIN;
             }
             loop {
+                if mapper
+                    .translate_addr(VirtAddr::new(uaddr & !0xfff))
+                    .is_none()
+                {
+                    return EFAULT;
+                }
                 let now = unsafe { (uaddr as *const u32).read_volatile() };
                 if now as u64 != val {
                     return 0;
@@ -897,7 +946,7 @@ fn fallback_word() -> u64 {
 }
 
 fn sys_getrandom(buf: u64, len: u64) -> i64 {
-    if !user_range(buf, len) {
+    if !user_range(buf, len) || !user_mapped(buf, len) {
         return EFAULT;
     }
     let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
@@ -935,6 +984,9 @@ fn sys_rt_sigaction(sig: u64, act: u64, oldact: u64) -> i64 {
         if !user_range(act, 32) {
             return EFAULT;
         }
+        if !user_mapped(act, 32) {
+            return EFAULT;
+        }
         let handler = unsafe { (act as *const u64).read_volatile() };
         let flags = unsafe { ((act + 8) as *const u64).read_volatile() };
         let restorer = unsafe { ((act + 16) as *const u64).read_volatile() };
@@ -962,14 +1014,14 @@ fn sys_rt_sigaction(sig: u64, act: u64, oldact: u64) -> i64 {
 fn sys_rt_sigprocmask(how: u64, set: u64, oldset: u64) -> i64 {
     let me = current_process();
     if oldset != 0 {
-        if !user_range(oldset, 8) {
+        if !user_range(oldset, 8) || !user_mapped(oldset, 8) {
             return EFAULT;
         }
         let blocked = process::sig_mask(me, 3, 0);
         unsafe { (oldset as *mut u64).write_volatile(blocked) };
     }
     if set != 0 {
-        if !user_range(set, 8) {
+        if !user_range(set, 8) || !user_mapped(set, 8) {
             return EFAULT;
         }
         let mask = unsafe { (set as *const u64).read_volatile() };
@@ -1219,7 +1271,7 @@ fn sys_connect(fd: u64, addr: u64, len: u64) -> i64 {
 }
 
 fn parse_sockaddr_un(addr: u64, len: u64) -> Option<String> {
-    if !user_range(addr, len.min(110)) || len < 3 {
+    if !user_range(addr, len.min(110)) || !user_mapped(addr, len.min(110)) || len < 3 {
         return None;
     }
     let family = unsafe { (addr as *const u16).read_volatile() };
@@ -1361,7 +1413,7 @@ fn sys_recvfrom(fd: u64, buf: u64, count: u64, addr: u64, addrlen_ptr: u64) -> i
     let length = data.len().min(count as usize);
     let bytes = unsafe { slice::from_raw_parts_mut(buf as *mut u8, count as usize) };
     bytes[..length].copy_from_slice(&data[..length]);
-    if addr != 0 && user_range(addr, 16) {
+    if addr != 0 && user_range(addr, 16) && user_mapped(addr, 16) {
         let ip = match meta.endpoint.addr {
             smoltcp::wire::IpAddress::Ipv4(v4) => v4.octets(),
         };
@@ -1384,7 +1436,7 @@ fn sys_recvfrom(fd: u64, buf: u64, count: u64, addr: u64, addrlen_ptr: u64) -> i
             0,
         ];
         unsafe { (addr as *mut u8).copy_from_nonoverlapping(record.as_ptr(), 16) };
-        if addrlen_ptr != 0 && user_range(addrlen_ptr, 4) {
+        if addrlen_ptr != 0 && user_range(addrlen_ptr, 4) && user_mapped(addrlen_ptr, 4) {
             unsafe { (addrlen_ptr as *mut u32).write_volatile(16) };
         }
     }
@@ -1445,7 +1497,7 @@ fn fill_inet_sockaddr(addr: u64, len_ptr: u64, endpoint: Option<smoltcp::wire::I
     let Some(endpoint) = endpoint else {
         return -22;
     };
-    if !user_range(addr, 16) {
+    if !user_range(addr, 16) || !user_mapped(addr, 16) {
         return EFAULT;
     }
     let ip = match endpoint.addr {
@@ -1470,19 +1522,19 @@ fn fill_inet_sockaddr(addr: u64, len_ptr: u64, endpoint: Option<smoltcp::wire::I
         0,
     ];
     unsafe { (addr as *mut u8).copy_from_nonoverlapping(record.as_ptr(), 16) };
-    if len_ptr != 0 && user_range(len_ptr, 4) {
+    if len_ptr != 0 && user_range(len_ptr, 4) && user_mapped(len_ptr, 4) {
         unsafe { (len_ptr as *mut u32).write_volatile(16) };
     }
     0
 }
 
 fn fill_unix_sockaddr(addr: u64, len_ptr: u64) -> i64 {
-    if !user_range(addr, 4) {
+    if !user_range(addr, 4) || !user_mapped(addr, 4) {
         return EFAULT;
     }
     let record: [u8; 4] = [1, 0, 0, 0];
     unsafe { (addr as *mut u8).copy_from_nonoverlapping(record.as_ptr(), 4) };
-    if len_ptr != 0 && user_range(len_ptr, 4) {
+    if len_ptr != 0 && user_range(len_ptr, 4) && user_mapped(len_ptr, 4) {
         unsafe { (len_ptr as *mut u32).write_volatile(4) };
     }
     0
@@ -1547,20 +1599,24 @@ fn sys_accept4(fd: u64, addr: u64, len_ptr: u64, _flags: u64) -> i64 {
 }
 
 fn sys_sendmsg(fd: u64, msghdr: u64) -> i64 {
-    if !user_range(msghdr, 56) {
+    if !user_range(msghdr, 56) || !user_mapped(msghdr, 56) {
         return EFAULT;
     }
     let iov_base = unsafe { ((msghdr + 16) as *const u64).read_volatile() };
     let iov_len = unsafe { ((msghdr + 24) as *const u64).read_volatile() };
     let control = unsafe { ((msghdr + 32) as *const u64).read_volatile() };
     let control_len = unsafe { ((msghdr + 40) as *const u64).read_volatile() };
-    if !user_range(iov_base, iov_len) {
+    if !user_range(iov_base, iov_len) || !user_mapped(iov_base, iov_len) {
         return EFAULT;
     }
     let bytes = unsafe { slice::from_raw_parts(iov_base as *const u8, iov_len as usize) };
     if let Some(unix_id) = process::unix_handle(current_process(), fd) {
         let written = crate::fs::unix::write(unix_id, bytes);
-        if control != 0 && control_len >= 16 && user_range(control, control_len) {
+        if control != 0
+            && control_len >= 16
+            && user_range(control, control_len)
+            && user_mapped(control, control_len)
+        {
             let payload_len = (control_len as usize).saturating_sub(16);
             let mut fds = Vec::new();
             for index in 0..(payload_len / 4) {
@@ -1578,20 +1634,24 @@ fn sys_sendmsg(fd: u64, msghdr: u64) -> i64 {
 }
 
 fn sys_recvmsg(fd: u64, msghdr: u64) -> i64 {
-    if !user_range(msghdr, 56) {
+    if !user_range(msghdr, 56) || !user_mapped(msghdr, 56) {
         return EFAULT;
     }
     let iov_base = unsafe { ((msghdr + 16) as *const u64).read_volatile() };
     let iov_len = unsafe { ((msghdr + 24) as *const u64).read_volatile() };
     let control = unsafe { ((msghdr + 32) as *const u64).read_volatile() };
     let control_len = unsafe { ((msghdr + 40) as *const u64).read_volatile() };
-    if !user_range(iov_base, iov_len) {
+    if !user_range(iov_base, iov_len) || !user_mapped(iov_base, iov_len) {
         return EFAULT;
     }
     let bytes = unsafe { slice::from_raw_parts_mut(iov_base as *mut u8, iov_len as usize) };
     if let Some(unix_id) = process::unix_handle(current_process(), fd) {
         let count = crate::fs::unix::read(unix_id, 0, bytes, false);
-        if control != 0 && control_len >= 16 && user_range(control, control_len) {
+        if control != 0
+            && control_len >= 16
+            && user_range(control, control_len)
+            && user_mapped(control, control_len)
+        {
             let fds = crate::fs::unix::pop_fds(unix_id);
             let mut records: Vec<u8> = Vec::new();
             for (sender, source_fd) in &fds {
@@ -1767,7 +1827,7 @@ fn read_user_args(argv_ptr: u64) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>,
     let mut index = 0u64;
     loop {
         let slot = argv_ptr + index * 8;
-        if !user_range(slot, 8) {
+        if !user_range(slot, 8) || !user_mapped(slot, 8) {
             return Err(EFAULT);
         }
         let pointer = unsafe { (slot as *const u64).read_volatile() };
@@ -1802,6 +1862,9 @@ fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
         }
         if let Some((child_pid, status)) = process::reap_child(me, pid) {
             log::info!("reap pid {} status {:#x}", child_pid, status);
+            if status_ptr != 0 && !user_mapped(status_ptr, 4) {
+                return EFAULT;
+            }
             if status_ptr != 0 {
                 unsafe { (status_ptr as *mut u32).write_volatile(status) };
             }
@@ -2392,6 +2455,13 @@ fn read_user_str(path: u64) -> Result<&'static str, i64> {
     }
     let mut length = 0usize;
     while length < 256 {
+        let cursor = path + length as u64;
+        if cursor & 0xfff == 0
+            && cursor != path
+            && mapper.translate_addr(VirtAddr::new(cursor)).is_none()
+        {
+            return Err(EFAULT);
+        }
         let byte = unsafe { *((path + length as u64) as *const u8) };
         if byte == 0 {
             break;
