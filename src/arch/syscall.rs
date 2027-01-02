@@ -165,7 +165,7 @@ extern "C" fn sys_dispatch(
         435 => -38,     // clone3: force fallback to clone
         446 => 0,       // close_range
         39 => sys_getpid(),
-        9 => sys_mmap(a1, a2, a3, a4),
+        9 => sys_mmap(a1, a2, a3, a4, a5, a6),
         10 => sys_mprotect(a1, a2, a3),
         11 => sys_munmap(a1, a2),
         41 => sys_socket(a1, a2),
@@ -290,6 +290,9 @@ fn build_sigframe(sig: u64, restorer: u64, saved: &[u64; 18]) -> alloc::vec::Vec
 }
 
 fn sys_mprotect(addr: u64, length: u64, prot: u64) -> i64 {
+    if length > 0x2000 {
+        log::info!("mprotect {:#x} len {:#x} prot {:#x}", addr, length, prot);
+    }
     process::mprotect(current_process(), addr, length, prot)
 }
 
@@ -1095,10 +1098,55 @@ fn sys_rt_sigreturn(frame: *mut u64) -> i64 {
 const EBADF: i64 = -9;
 const EAFNOSUPPORT: i64 = -97;
 
-fn sys_mmap(addr: u64, length: u64, prot: u64, flags: u64) -> i64 {
+fn sys_mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: u64, foff: u64) -> i64 {
     let fixed = flags & 0x10 != 0;
     let shared = flags & 0x01 != 0;
-    process::mmap(current_process(), addr, length, prot, fixed, shared)
+    let me = current_process();
+    let result = process::mmap(me, addr, length, prot, fixed, shared);
+    if result <= 0 {
+        return result;
+    }
+    if fd == 0xffff_ffff_ffff_ffff {
+        if length > 0x1000 {
+            log::info!("mmap anon len {:#x} -> {:#x}", length, result);
+        }
+        return result;
+    }
+    log::info!("mmap fd {} foff {:#x} len {:#x} prot {:#x} -> {:#x}", fd, foff, length, prot, result);
+    let source = match process::fd_source(me, fd) {
+        Some(source) => source,
+        None => return result,
+    };
+    let base = result as u64;
+    let mapper = paging::init(paging::hhdm_offset());
+    let mut read = 0u64;
+    while read < length {
+        let mut chunk = [0u8; 16384];
+        let want = ((length - read) as usize).min(16384);
+        let got = crate::fs::vfs::read(&source, (foff + read) as usize, &mut chunk[..want], false);
+        if got <= 0 {
+            break;
+        }
+        for (index, byte) in chunk[..got as usize].iter().enumerate() {
+            let va = base + read + index as u64;
+            if let Some(physical) = mapper.translate_addr(VirtAddr::new(va & !0xfff)) {
+                let page_base = paging::phys_to_virt(physical).as_u64();
+                let target = (page_base + (va & 0xfff)) as *mut u8;
+                unsafe { target.write_volatile(*byte) };
+            }
+        }
+        read += got as u64;
+    }
+    let mut head = [0u8; 4];
+    for (index, slot) in head.iter_mut().enumerate() {
+        let va = base + index as u64;
+        if let Some(physical) = mapper.translate_addr(VirtAddr::new(va & !0xfff)) {
+            let page_base = paging::phys_to_virt(physical).as_u64();
+            *slot = unsafe { ((page_base + (va & 0xfff)) as *const u8).read_volatile() };
+        }
+    }
+    log::info!("mmap copy head {:02x?}", head);
+    result
 }
 
 fn sys_munmap(addr: u64, length: u64) -> i64 {
