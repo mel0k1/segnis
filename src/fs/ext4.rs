@@ -191,12 +191,12 @@ pub fn read(path: &str, offset: u64, buf: &mut [u8]) -> usize {
             return 0;
         }
         let count = file.read_bytes(buf).unwrap_or(0);
-        log::debug!(
-            "ext4 read {} off {} -> {} first {:?}",
+        log::info!(
+            "crate read {} off {} -> {} first {:#x}",
             path,
             offset,
             count,
-            buf.first()
+            buf.first().copied().unwrap_or(0)
         );
         count
     }
@@ -363,7 +363,13 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
     if !read_block(disk, bitmap, &mut block) {
         return None;
     }
-    let total = geo.blocks_per_group.max(geo.inodes_per_group) as usize * 8;
+    let total = ((geo.blocks_per_group.max(geo.inodes_per_group) as usize)
+        .min(BLOCK * 8))
+    .min(if bitmap == geo.inode_bitmap {
+        geo.inodes_per_group as usize
+    } else {
+        geo.blocks_per_group as usize
+    });
     let mut bit = 0usize;
     let mut found = None;
     while bit < total {
@@ -375,8 +381,17 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
         }
         bit += 1;
     }
+    if found.is_none() {
+        let busy = block.iter().map(|byte| byte.count_ones() as usize).sum::<usize>();
+        log::info!(
+            "bitmap alloc exhausted {} busy {} head {:02x?}",
+            bitmap,
+            busy,
+            &block[..16]
+        );
+    }
     let bit = found?;
-    if !write_block(disk, bitmap, &block) {
+        if !write_block(disk, bitmap, &block) {
         return None;
     }
     let mut desc = [0u8; BLOCK];
@@ -1080,7 +1095,13 @@ fn journal_internal_phys(disk: usize, geo: &Geometry, internal: u32) -> Option<u
 
 fn journal_commit(disk: usize, geo: &Geometry, blocks: &[(u32, [u8; BLOCK])]) -> bool {
     let Some(jsb_block) = journal_sb_block(disk, geo) else {
-        return false;
+        for (block, data) in blocks {
+            if !blockcache::write_block(disk, *block, data) {
+                return false;
+            }
+        }
+        blockcache::flush(disk);
+        return true;
     };
     let mut jsb = [0u8; BLOCK];
     if !read_block(disk, jsb_block, &mut jsb) {
@@ -1152,21 +1173,17 @@ fn journal_commit(disk: usize, geo: &Geometry, blocks: &[(u32, [u8; BLOCK])]) ->
 
 pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
     let Some(geo) = GEO.lock().as_ref().cloned() else {
+        log::info!("native write geo missing {}", path);
         return 0;
     };
     let disk = geo.disk;
-    log::debug!(
-        "native write {} off {} len {} disk {}",
-        path,
-        offset,
-        buf.len(),
-        disk
-    );
     let Some(ino) = dir_lookup(disk, &geo, path) else {
+        log::info!("native write lookup miss {}", path);
         return 0;
     };
     let mut inode = [0u8; 256];
     if !inode_read(disk, &geo, ino, &mut inode) {
+        log::info!("native write inode miss {}", ino);
         return 0;
     }
     let end = offset as u32 + buf.len() as u32;
@@ -1205,6 +1222,7 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
             Some(phys) => phys,
             None => {
                 let Some(fresh) = bitmap_alloc(disk, &geo, geo.block_bitmap, 12) else {
+                    log::info!("native write block exhaust {}", path);
                     break;
                 };
                 let fresh = fresh + geo.first_data_block;
@@ -1212,6 +1230,7 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
                 let blocks_count = u32::from_le_bytes([inode[28], inode[29], inode[30], inode[31]]);
                 inode[28..32].copy_from_slice(&(blocks_count + 2).to_le_bytes());
                 if !extent_append(&mut inode, logical, fresh, 1) {
+                    log::info!("native write extent append fail {}", path);
                     break;
                 }
                 extent_end = logical + 1;
@@ -1238,12 +1257,15 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
         inode[4..8].copy_from_slice(&end.to_le_bytes());
     }
     if !inode_write(disk, &geo, ino, &inode) {
+        log::info!("native write inode save fail {}", path);
         return 0;
     }
     if !journal_commit(disk, &geo, &modified) {
+        log::info!("native write journal fail {}", path);
         return 0;
     }
     blockcache::flush(geo.disk);
     remount();
+    log::info!("native write done {} written {}", path, written);
     written
 }
