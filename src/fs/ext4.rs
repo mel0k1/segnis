@@ -107,6 +107,9 @@ pub fn mount() -> bool {
                         sb_high[130],
                         sb_high[131],
                     ]);
+                    if orphan_ino == 0 {
+                        info!("orphan file ok (none)");
+                    }
                     if orphan_ino != 0 {
                         let mut inode = [0u8; 256];
                         if inode_read(disk, &geo, orphan_ino, &mut inode) {
