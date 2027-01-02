@@ -84,6 +84,7 @@ pub struct Process {
     alive: bool,
     exited: bool,
     exit_code: u32,
+    post_exec: bool,
     fs_base: u64,
     sig_handlers: [SigEntry; 64],
     sig_pending: u64,
@@ -134,6 +135,7 @@ impl Process {
             alive: false,
             exited: false,
             exit_code: 0,
+            post_exec: false,
             fs_base: 0,
             sig_handlers: empty_handlers(),
             sig_pending: 0,
@@ -180,6 +182,7 @@ pub fn alloc_process() -> Option<usize> {
                 alive: true,
                 exited: false,
                 exit_code: 0,
+                post_exec: false,
                 fs_base: 0,
                 sig_handlers: empty_handlers(),
                 sig_pending: 0,
@@ -252,6 +255,7 @@ pub fn fork(parent_handle: usize, context: &ForkFrame) -> Option<u64> {
                 alive: true,
                 exited: false,
                 exit_code: 0,
+                post_exec: true,
                 fs_base,
                 sig_handlers: handlers,
                 sig_pending: 0,
@@ -465,6 +469,7 @@ pub fn prepare_exec(handle: usize) {
     unsafe {
         let process = &mut *PROCESSES[handle].0.get();
         process.space = space;
+        process.post_exec = true;
         let rand = crate::arch::time::rand_u64();
         process.heap_base = HEAP_BASE + (rand % 512) * 0x10000;
         process.mmap_base = MMAP_BASE + ((rand >> 16) % 8192) * 0x1000;
@@ -1384,11 +1389,14 @@ fn mmap_locked(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, sh
     let pages = (length + 0xfff) & !0xfff;
     let process = unsafe { &mut *PROCESSES[handle].0.get() };
     let mut candidate = if addr != 0 {
-        let hint = (addr + 0xfff) & !0xfff;
-        if hint < MMAP_BASE || hint + pages > MMAP_LIMIT {
+        let Some(aligned) = addr.checked_add(0xfff) else {
             return -22;
+        };
+        let hint = aligned & !0xfff;
+        match hint.checked_add(pages) {
+            Some(end) if end <= MMAP_LIMIT && hint >= MMAP_BASE => hint,
+            _ => return -22,
         }
-        hint
     } else {
         if process.mmap_base == 0 {
             MMAP_BASE
@@ -1397,16 +1405,22 @@ fn mmap_locked(handle: usize, addr: u64, length: u64, prot: u64, fixed: bool, sh
         }
     };
     loop {
-        if candidate + pages > MMAP_LIMIT {
+        let Some(top) = candidate.checked_add(pages) else {
+            return -12;
+        };
+        if top > MMAP_LIMIT {
             return -12;
         }
         let mut overlap = false;
         for vma in process.vmas[..process.vma_count].iter() {
-            if candidate < vma.end && vma.start < candidate + pages {
+            if candidate < vma.end && vma.start < top {
                 if fixed {
                     return -12;
                 }
-                candidate = (vma.end + 0xfff) & !0xfff;
+                let Some(next) = vma.end.checked_add(0xfff) else {
+                    return -12;
+                };
+                candidate = next & !0xfff;
                 overlap = true;
                 break;
             }
@@ -1554,15 +1568,24 @@ fn munmap_locked(handle: usize, addr: u64, length: u64) -> i64 {
         if addr >= vma.start && end <= vma.end {
             let mut mapper = process.space.mapper().expect("process mapper");
             let mut cursor = addr;
+            let mut freed_pages = 0u64;
             while cursor < end {
                 let page =
                     x86_64::structures::paging::Page::containing_address(VirtAddr::new(cursor));
                 if let Ok((freed, flush)) = mapper.unmap(page) {
                     flush.flush();
                     frame::free(freed);
+                    freed_pages += 1;
                 }
                 cursor += 0x1000;
             }
+            log::info!(
+                "munmap proc {} {:#x} len {:#x} pages {}",
+                handle,
+                addr,
+                pages,
+                freed_pages
+            );
             if addr == vma.start && end == vma.end {
                 let remaining = process.vma_count - index - 1;
                 for shift in 0..remaining {
