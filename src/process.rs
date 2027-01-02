@@ -962,7 +962,7 @@ pub fn has_children(me: usize, want_pid: i64) -> bool {
             || (want_pid == 0 && process.pgid == my_pgid)
             || (want_pid < -1 && process.pgid == (-want_pid) as u64)
             || process.pid == want_pid as u64;
-        if process.alive && !process.exited && process.parent == my_pid && matches {
+        if process.alive && process.parent == my_pid && matches {
             return true;
         }
     }
