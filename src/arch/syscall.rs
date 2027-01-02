@@ -161,9 +161,9 @@ extern "C" fn sys_dispatch(
         316 => sys_rename_at(a1, a2, a3, a4),
         292 => sys_dup3(a1, a2, a3),
         273 | 274 => 0, // set/get robust list
-        293 => 0, // rseq
-        435 => -38, // clone3: force fallback to clone
-        446 => 0, // close_range
+        293 => 0,       // rseq
+        435 => -38,     // clone3: force fallback to clone
+        446 => 0,       // close_range
         39 => sys_getpid(),
         9 => sys_mmap(a1, a2, a3, a4),
         10 => sys_mprotect(a1, a2, a3),
@@ -2395,6 +2395,7 @@ fn sys_dup3(fd: u64, new_fd: u64, flags: u64) -> i64 {
     }
 }
 
+#[allow(dead_code)]
 fn sys_pipe2(fds_ptr: u64, flags: u64) -> i64 {
     if flags & !0x800 != 0 {
         return -22;
