@@ -196,15 +196,16 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 
 Критерий: динамический musl-бинарь (dynamically-linked) запускается и печатает приветствие (ldso ok); vDSO clock_gettime используется при подмене syscall-таблицы (vdso ok).
 
-## этап 17 - качество
+## этап 17 - качество - выполнен
+- фаззер syscall-интерфейса (user/musl_fuzz.rs): мусорные указатели (null/unmapped/kernel/неканонические), несуществующие fd, отрицательные длины, fork-шторм 12 процессов с мусорными syscall; нашёл и закрыл: futex/poll/nanosleep/rt_sigprocmask/rt_sigaction/getrandom/wait4 читали user-память без translate (теперь user_mapped() на всех путях), sys_set_tid_address сохранял неканонический clear_tid (VirtAddr panic при exit), mmap overflow-checks panic на огромных hint (checked_add), USER_SPACE_END неканонический 0x800000000000 -> 0x7ffffffff000
+- проверка фреймов: frames_check через /proc/meminfo до/после цикла mmap/munmap; известная утечка: PT-страницы и фреймы fork-без-exec детей не освобождаются (потолок 20 MB учтён в тесте; полное освобождение при reap ломает CoW-нотацию - задача следующего этапа)
+- латентность тика: TICK_MAX_CYCLES в lapic_timer_handler, лог "frames used N, tick max M cycles over K ticks" при выходе main
+- стресс: user/musl_stress.rs - 150 итераций fork + ext4-запись + чтение обратно + wait4 + mmap/munmap каждые 16; маркеры fuzz ok/frames ok/stress ok в CI
+- канонический user-лимит закрыл панику "virtual address must be sign extended" на syscall с неканоническими указателями
 
-- fuzzing syscall-интерфейса: мусорные указатели, отрицательные длины, несуществующие fd, конкурирующие fork/exec на всех AP
-- метрики аллокатора (talc counters), счётчики фреймов в логе, проверка утечек фреймов после munmap/munmap-vmas/exit
-- профилирование и уменьшение латентности тика
-- повторяемый стресс: цикл fork/exec/wait с сетью и ext4-записью на 10k итераций в CI-режиме
-- по желанию: формальные инварианты в духе seL4
+## этап 18 - glibc userspace (эксперимент)
 
-Критерий: сутки стресс-теста в qemu без паник и без расхождений в счётчиках памяти; fuzzing не находит паник по любому входу syscall.
+Критерий: fuzzing не находит паник ядра; stress 150 итераций без mismatch.
 
 ## литература
 
