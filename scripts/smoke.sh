@@ -9,7 +9,7 @@ mkfs.vfat -F 32 /tmp/disk.img > /dev/null
 printf "hello from fat disk\n" > /tmp/DISK.TXT
 mcopy -i /tmp/disk.img /tmp/DISK.TXT ::/DISK.TXT
 truncate -s 8M /tmp/ext4.img
-mkfs.ext4 -F -b 1024 -I 128 -O ^metadata_csum,^64bit,^dir_index,^resize_inode /tmp/ext4.img > /dev/null 2>&1
+mkfs.ext4 -F -b 1024 -I 128 -O ^metadata_csum,^64bit,^dir_index,^resize_inode,^has_journal /tmp/ext4.img > /dev/null 2>&1
 printf "hello from ext4\n" > /tmp/EXT4.TXT
 debugfs -w -R "write /tmp/EXT4.TXT TEST.TXT" /tmp/ext4.img > /dev/null 2>&1
 export PATH=/home/z/.cargo/bin:$PATH
@@ -32,6 +32,24 @@ rustc $MUSL user/musl_fuzz.rs -o /tmp/FZ.BIN > /tmp/fuzz.log 2>&1 || { cat /tmp/
 debugfs -w -R "write /tmp/FZ.BIN FZ.BIN" /tmp/ext4.img > /dev/null 2>&1
 rustc $MUSL user/musl_stress.rs -o /tmp/STRESS.BIN > /tmp/stress.log 2>&1 || { cat /tmp/stress.log; exit 1; }
 debugfs -w -R "write /tmp/STRESS.BIN STRESS.BIN" /tmp/ext4.img > /dev/null 2>&1
+cp /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /tmp/ld-linux-x86-64.so.2
+cp /lib/x86_64-linux-gnu/libc.so.6 /tmp/libc.so.6
+printf "mkdir lib64\ncd lib64\nwrite /tmp/ld-linux-x86-64.so.2 ld-linux-x86-64.so.2\nwrite /tmp/libc.so.6 libc.so.6\n" > /tmp/fs3.cmds
+debugfs -w -f /tmp/fs3.cmds /tmp/ext4.img > /dev/null 2>&1
+cat > /tmp/hello_glibc.c <<'HL'
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+  char *copy = malloc(64);
+  if (copy == 0) { return 3; }
+  for (int i = 0; i < 64; i++) { copy[i] = 0; }
+  printf("glibc ok %s %d\n", "heap", 42);
+  free(copy);
+  return 0;
+}
+HL
+gcc /tmp/hello_glibc.c -o /tmp/hello_glibc
+debugfs -w -f /tmp/fs1.cmds /tmp/ext4.img > /dev/null 2>&1
 cp /tmp/alpine/bin/busybox /tmp/busybox 2>/dev/null || true
 cp /tmp/alpine/lib/ld-musl-x86_64.so.1 /tmp/ld-musl-x86_64.so.1 2>/dev/null || true
 cp /tmp/ld-musl-x86_64.so.1 /tmp/libc.musl-x86_64.so.1 2>/dev/null || true
