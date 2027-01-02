@@ -122,12 +122,29 @@ extern "x86-interrupt" fn pit_timer_handler(_frame: InterruptStackFrame) {
     pic::end_of_interrupt();
 }
 
+static TICK_MAX_CYCLES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static TICK_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn tick_stats() -> (u64, u64) {
+    (
+        TICK_MAX_CYCLES.load(core::sync::atomic::Ordering::Relaxed),
+        TICK_COUNT.load(core::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 extern "x86-interrupt" fn lapic_timer_handler(_frame: InterruptStackFrame) {
+    let t0 = crate::arch::time::rdtsc();
     time::tick();
     task::drain_deferred();
     task::wake_timed();
     lapic::end_of_interrupt();
     task::schedule();
+    let elapsed = crate::arch::time::rdtsc().wrapping_sub(t0);
+    let previous = TICK_MAX_CYCLES.load(core::sync::atomic::Ordering::Relaxed);
+    if elapsed > previous {
+        TICK_MAX_CYCLES.store(elapsed, core::sync::atomic::Ordering::Relaxed);
+    }
+    TICK_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
 extern "x86-interrupt" fn ipi_reschedule_handler(_frame: InterruptStackFrame) {
