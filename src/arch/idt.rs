@@ -65,13 +65,12 @@ extern "x86-interrupt" fn invalid_opcode_handler(frame: InterruptStackFrame) {
     if rip < 0x8000_0000_0000 {
         let mapper = crate::mem::paging::init(crate::mem::paging::hhdm_offset());
         use x86_64::structures::paging::Translate;
-        let first = rip & !0xfff;
-        for index in 0..16usize {
+        for (index, slot) in bytes.iter_mut().enumerate() {
             let va = rip + index as u64;
             let page = va & !0xfff;
             if let Some(physical) = mapper.translate_addr(VirtAddr::new(page)) {
                 let base = crate::mem::paging::phys_to_virt(physical).as_u64();
-                bytes[index] = unsafe { ((base + (va & 0xfff)) as *const u8).read_volatile() };
+                *slot = unsafe { ((base + (va & 0xfff)) as *const u8).read_volatile() };
             }
         }
     }
