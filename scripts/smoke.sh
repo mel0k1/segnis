@@ -34,8 +34,6 @@ rustc $MUSL user/musl_stress.rs -o /tmp/STRESS.BIN > /tmp/stress.log 2>&1 || { c
 debugfs -w -R "write /tmp/STRESS.BIN STRESS.BIN" /tmp/ext4.img > /dev/null 2>&1
 cp /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /tmp/ld-linux-x86-64.so.2
 cp /lib/x86_64-linux-gnu/libc.so.6 /tmp/libc.so.6
-printf "mkdir lib64\ncd lib64\nwrite /tmp/ld-linux-x86-64.so.2 ld-linux-x86-64.so.2\nwrite /tmp/libc.so.6 libc.so.6\n" > /tmp/fs3.cmds
-debugfs -w -f /tmp/fs3.cmds /tmp/ext4.img > /dev/null 2>&1
 cat > /tmp/hello_glibc.c <<'HL'
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,7 +46,8 @@ int main(void) {
   return 0;
 }
 HL
-gcc /tmp/hello_glibc.c -o /tmp/hello_glibc
+gcc -static /tmp/hello_glibc.c -o /tmp/hello_glibc_static
+printf "mkdir bin\ncd bin\nwrite /tmp/busybox busybox\nwrite /tmp/hello_glibc_static hello\n" > /tmp/fs1.cmds
 debugfs -w -f /tmp/fs1.cmds /tmp/ext4.img > /dev/null 2>&1
 cp /tmp/alpine/bin/busybox /tmp/busybox 2>/dev/null || true
 cp /tmp/alpine/lib/ld-musl-x86_64.so.1 /tmp/ld-musl-x86_64.so.1 2>/dev/null || true
