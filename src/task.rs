@@ -208,7 +208,9 @@ pub fn thread_exit_current() -> ! {
         let proc_handle = unsafe { task_ref(handle).process };
         let space = process::space_of(proc_handle);
         let mapper = space.mapper().expect("clear tid mapper");
-        if let Some(physical) = mapper.translate_addr(VirtAddr::new(clear)) {
+        if (0x1000..0x8000_0000_0000).contains(&clear)
+            && let Some(physical) = mapper.translate_addr(VirtAddr::new(clear))
+        {
             let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u32;
             unsafe { target.write_volatile(0) };
         }
@@ -475,7 +477,10 @@ pub fn spawn_thread_child(
         let proc_handle = unsafe { task_ref(handle).process };
         let space = process::space_of(proc_handle);
         let mapper = space.mapper().expect("ptid mapper");
-        if let Some(physical) = mapper.translate_addr(VirtAddr::new(spawn.ptid)) {
+        if spawn.ptid >= 0x1000
+            && spawn.ptid < 0x8000_0000_0000
+            && let Some(physical) = mapper.translate_addr(VirtAddr::new(spawn.ptid))
+        {
             let target = (crate::mem::paging::phys_to_virt(physical)).as_u64() as *mut u32;
             unsafe { target.write_volatile(handle as u32) };
         }
