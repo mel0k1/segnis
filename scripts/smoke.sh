@@ -46,7 +46,7 @@ int main(void) {
   return 0;
 }
 HL
-gcc -no-pie -fno-pie -static /tmp/hello_glibc.c -o /tmp/hello_glibc_static
+gcc -no-pie -fno-pie -fcf-protection=none -static /tmp/hello_glibc.c -o /tmp/hello_glibc_static
 printf "mkdir bin\ncd bin\nwrite /tmp/busybox busybox\nwrite /tmp/hello_glibc_static hello\n" > /tmp/fs1.cmds
 debugfs -w -f /tmp/fs1.cmds /tmp/ext4.img > /dev/null 2>&1
 cp /tmp/alpine/bin/busybox /tmp/busybox 2>/dev/null || true
