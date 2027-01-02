@@ -117,9 +117,22 @@ fn main() {
             *byte = ((fn_addr + index as u64) as *const u8).read_volatile();
         }
     }
-    let known = prologue.starts_with(&[0xF3, 0x0F, 0x1E, 0xFA])
-        || prologue[0] == 0x55
-        || (prologue[0] == 0x48 && prologue[1] == 0x8d);
+    let known = prologue.starts_with(&[0x48, 0x8d, 0x3d])
+        || prologue.starts_with(&[0x55])
+        || prologue.starts_with(&[0x48, 0x89]);
+    println!(
+        "vdso probe more {:02x?} {:02x?}",
+        &prologue,
+        {
+            let mut tail = [0u8; 8];
+            unsafe {
+                for (index, byte) in tail.iter_mut().enumerate() {
+                    *byte = ((fn_addr + 8 + index as u64) as *const u8).read_volatile();
+                }
+            }
+            tail
+        }
+    );
     println!("vdso probe addr {:#x} bytes {:02x?}", fn_addr, prologue);
     if known {
         let vdso_clock_gettime: extern "C" fn(i64, *mut u64) -> i64 =
