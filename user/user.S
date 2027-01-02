@@ -2180,6 +2180,7 @@ fuzzpath:
     .asciz "/ext4/FZ.BIN"
 stresspath:
     .asciz "/ext4/STRESS.BIN"
+
 fuzzargv:
     .quad fuzzpath
     .quad 0
