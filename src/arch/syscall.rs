@@ -160,7 +160,10 @@ extern "C" fn sys_dispatch(
         264 => sys_rename_at(a1, a2, a3, a4),
         316 => sys_rename_at(a1, a2, a3, a4),
         292 => sys_dup3(a1, a2, a3),
-        293 => sys_pipe2(a1, a2),
+        273 | 274 => 0, // set/get robust list
+        293 => 0, // rseq
+        435 => -38, // clone3: force fallback to clone
+        446 => 0, // close_range
         39 => sys_getpid(),
         9 => sys_mmap(a1, a2, a3, a4),
         10 => sys_mprotect(a1, a2, a3),
