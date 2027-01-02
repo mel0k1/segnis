@@ -13,6 +13,11 @@ fn main() {
             "-shared",
             "-fPIC",
             "-O2",
+            "-march=x86-64",
+            "-mtune=generic",
+            "-fno-stack-protector",
+            "-fcf-protection=none",
+            "-fno-asynchronous-unwind-tables",
             "-Wl,--build-id=none",
             "-Wl,--hash-style=both",
         ])
