@@ -134,6 +134,20 @@ fn fill_vdso_page(
     }
 }
 
+pub fn vdso_ready(process_handle: usize) -> bool {
+    let vvar_addr = VDSO_BASE + VVAR_OFFSET;
+    let space = process::space_of(process_handle);
+    let Some(mapper) = space.mapper() else {
+        return false;
+    };
+    let Some(physical) = mapper.translate_addr(VirtAddr::new(vvar_addr)) else {
+        return false;
+    };
+    let virt = paging::phys_to_virt(physical);
+    let vvar = unsafe { &*(virt.as_u64() as *const Vvar) };
+    vvar.seq == 0 && vvar.mult != 0
+}
+
 pub fn vdso_calls(process_handle: usize) -> u32 {
     let vvar_addr = VDSO_BASE + VVAR_OFFSET;
     let space = process::space_of(process_handle);
