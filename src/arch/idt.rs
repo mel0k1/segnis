@@ -60,10 +60,22 @@ extern "x86-interrupt" fn overflow_handler(frame: InterruptStackFrame) {
 }
 
 extern "x86-interrupt" fn invalid_opcode_handler(frame: InterruptStackFrame) {
-    error!(
-        "invalid opcode at {:#x}",
-        frame.instruction_pointer.as_u64()
-    );
+    let rip = frame.instruction_pointer.as_u64();
+    let mut bytes = [0u8; 16];
+    if rip < 0x8000_0000_0000 {
+        let mapper = crate::mem::paging::init(crate::mem::paging::hhdm_offset());
+        use x86_64::structures::paging::Translate;
+        let first = rip & !0xfff;
+        for index in 0..16usize {
+            let va = rip + index as u64;
+            let page = va & !0xfff;
+            if let Some(physical) = mapper.translate_addr(VirtAddr::new(page)) {
+                let base = crate::mem::paging::phys_to_virt(physical).as_u64();
+                bytes[index] = unsafe { ((base + (va & 0xfff)) as *const u8).read_volatile() };
+            }
+        }
+    }
+    error!("invalid opcode at {:#x} bytes {:02x?}", rip, bytes);
     qemu_exit(0);
 }
 
