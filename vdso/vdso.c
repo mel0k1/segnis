@@ -27,7 +27,7 @@ static unsigned long rdtsc(void) {
 
 long __vdso_clock_gettime(long clock, struct vdso_ts *ts) {
     struct vvar *v = vvar_page();
-    unsigned seq = __atomic_load_n(&v->seq, __ATOMIC_ACQUIRE);
+    unsigned seq = *(volatile unsigned *)&v->seq;
     if (seq & 1 || v->mult == 0) {
         return -1;
     }
@@ -38,7 +38,7 @@ long __vdso_clock_gettime(long clock, struct vdso_ts *ts) {
         nsec -= 1000000000UL;
         sec += 1;
     }
-    __atomic_add_fetch(&v->calls, 1, __ATOMIC_RELAXED);
+    *(volatile unsigned *)&v->calls = v->calls + 1;
     ts->sec = sec;
     ts->nsec = nsec;
     return 0;
