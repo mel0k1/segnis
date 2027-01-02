@@ -74,6 +74,9 @@ pub fn mount() -> bool {
         let blocks_per_group = u32::from_le_bytes([sb[32], sb[33], sb[34], sb[35]]);
         let inodes_per_group = u32::from_le_bytes([sb[40], sb[41], sb[42], sb[43]]);
         let inode_size = u16::from_le_bytes([sb[88], sb[89]]) as usize;
+        let blocks_count = u32::from_le_bytes([sb[4], sb[5], sb[6], sb[7]]);
+        let groups = (blocks_count.saturating_sub(first_data_block) + blocks_per_group - 1)
+            / blocks_per_group;
         let mut desc = [0u8; 512];
         if !pci::read_sector(disk, (first_data_block + 1) as u64 * 2, &mut desc) {
             continue;
@@ -91,6 +94,7 @@ pub fn mount() -> bool {
                     blocks_per_group,
                     inodes_per_group,
                     inode_size,
+                    groups,
                     block_bitmap,
                     inode_bitmap,
                     inode_table,
@@ -219,10 +223,51 @@ struct Geometry {
     blocks_per_group: u32,
     inodes_per_group: u32,
     inode_size: usize,
+    groups: u32,
     block_bitmap: u32,
     inode_bitmap: u32,
     inode_table: u32,
     desc_block: u32,
+}
+
+fn group_first_block(geo: &Geometry, g: u32) -> u32 {
+    geo.first_data_block + g * geo.blocks_per_group
+}
+
+fn group_of_block(geo: &Geometry, block: u32) -> u32 {
+    (block - geo.first_data_block) / geo.blocks_per_group
+}
+
+fn group_desc(disk: usize, geo: &Geometry, g: u32) -> Option<(u32, u32, u32)> {
+    let byte = (g as usize * 32) as u64;
+    let mut desc = [0u8; BLOCK];
+    if !read_block(
+        disk,
+        geo.desc_block + (byte / BLOCK as u64) as u32,
+        &mut desc,
+    ) {
+        return None;
+    }
+    let within = (byte % BLOCK as u64) as usize;
+    let bb = u32::from_le_bytes([
+        desc[within],
+        desc[within + 1],
+        desc[within + 2],
+        desc[within + 3],
+    ]);
+    let ib = u32::from_le_bytes([
+        desc[within + 4],
+        desc[within + 5],
+        desc[within + 6],
+        desc[within + 7],
+    ]);
+    let it = u32::from_le_bytes([
+        desc[within + 8],
+        desc[within + 9],
+        desc[within + 10],
+        desc[within + 11],
+    ]);
+    Some((bb, ib, it))
 }
 
 static GEO: Mutex<Option<Geometry>> = Mutex::new(None);
@@ -257,9 +302,13 @@ fn write_block(disk: usize, block: u32, buf: &[u8; BLOCK]) -> bool {
 }
 
 fn inode_read(disk: usize, geo: &Geometry, ino: u32, out: &mut [u8; 256]) -> bool {
+    let group = (ino - 1) / geo.inodes_per_group;
     let index = (ino - 1) % geo.inodes_per_group;
     let offset = index as usize * geo.inode_size;
-    let block = geo.inode_table + (offset / BLOCK) as u32;
+    let Some((_, _, inode_table)) = group_desc(disk, geo, group) else {
+        return false;
+    };
+    let block = inode_table + (offset / BLOCK) as u32;
     let within = offset % BLOCK;
     let mut data = [0u8; BLOCK];
     if !read_block(disk, block, &mut data) {
@@ -280,9 +329,13 @@ fn inode_read(disk: usize, geo: &Geometry, ino: u32, out: &mut [u8; 256]) -> boo
 }
 
 fn inode_write(disk: usize, geo: &Geometry, ino: u32, inode: &[u8; 256]) -> bool {
+    let group = (ino - 1) / geo.inodes_per_group;
     let index = (ino - 1) % geo.inodes_per_group;
     let offset = index as usize * geo.inode_size;
-    let block = geo.inode_table + (offset / BLOCK) as u32;
+    let Some((_, _, inode_table)) = group_desc(disk, geo, group) else {
+        return false;
+    };
+    let block = inode_table + (offset / BLOCK) as u32;
     let within = offset % BLOCK;
     let mut data = [0u8; BLOCK];
     if !read_block(disk, block, &mut data) {
@@ -361,18 +414,21 @@ fn extent_append(inode: &mut [u8; 256], logical: u32, start: u32, len: u32) -> b
     true
 }
 
-fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usize) -> Option<u32> {
+fn bitmap_alloc_group(disk: usize, geo: &Geometry, g: u32, is_inode: bool) -> Option<u32> {
+    let Some((block_bitmap, inode_bitmap, _)) = group_desc(disk, geo, g) else {
+        return None;
+    };
+    let bitmap = if is_inode { inode_bitmap } else { block_bitmap };
     let mut block = [0u8; BLOCK];
     if !read_block(disk, bitmap, &mut block) {
         return None;
     }
-    let total = ((geo.blocks_per_group.max(geo.inodes_per_group) as usize).min(BLOCK * 8)).min(
-        if bitmap == geo.inode_bitmap {
-            geo.inodes_per_group as usize
-        } else {
-            geo.blocks_per_group as usize
-        },
-    );
+    let total = if is_inode {
+        geo.inodes_per_group as usize
+    } else {
+        geo.blocks_per_group as usize
+    }
+    .min(BLOCK * 8);
     let mut bit = 0usize;
     let mut found = None;
     while bit < total {
@@ -384,33 +440,82 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
         }
         bit += 1;
     }
-    if found.is_none() {
-        let busy = block
-            .iter()
-            .map(|byte| byte.count_ones() as usize)
-            .sum::<usize>();
-        log::info!(
-            "bitmap alloc exhausted {} busy {} head {:02x?}",
-            bitmap,
-            busy,
-            &block[..16]
-        );
-    }
     let bit = found?;
     if !write_block(disk, bitmap, &block) {
         return None;
     }
+    let desc_byte = (g as usize * 32) as u64;
+    let desc_block = geo.desc_block + (desc_byte / BLOCK as u64) as u32;
+    let desc_off = (desc_byte % BLOCK as u64) as usize + if is_inode { 16 } else { 12 };
     let mut desc = [0u8; BLOCK];
-    if !read_block(disk, geo.desc_block, &mut desc) {
+    if !read_block(disk, desc_block, &mut desc) {
         return None;
     }
-    let count = u16::from_le_bytes([desc[desc_offset_free], desc[desc_offset_free + 1]]);
+    let count = u16::from_le_bytes([desc[desc_off], desc[desc_off + 1]]);
     let count = count.saturating_sub(1);
-    desc[desc_offset_free..desc_offset_free + 2].copy_from_slice(&count.to_le_bytes());
-    if !write_block(disk, geo.desc_block, &desc) {
+    desc[desc_off..desc_off + 2].copy_from_slice(&count.to_le_bytes());
+    if !write_block(disk, desc_block, &desc) {
         return None;
     }
     Some(bit as u32)
+}
+
+fn bitmap_free_group(disk: usize, geo: &Geometry, g: u32, bit: u32, is_inode: bool) -> bool {
+    let Some((block_bitmap, inode_bitmap, _)) = group_desc(disk, geo, g) else {
+        return false;
+    };
+    let bitmap = if is_inode { inode_bitmap } else { block_bitmap };
+    let mut block = [0u8; BLOCK];
+    if !read_block(disk, bitmap, &mut block) {
+        return false;
+    }
+    block[(bit / 8) as usize] &= !(1 << (bit % 8));
+    if !write_block(disk, bitmap, &block) {
+        return false;
+    }
+    let desc_byte = (g as usize * 32) as u64;
+    let desc_block = geo.desc_block + (desc_byte / BLOCK as u64) as u32;
+    let desc_off = (desc_byte % BLOCK as u64) as usize + if is_inode { 16 } else { 12 };
+    let mut desc = [0u8; BLOCK];
+    if !read_block(disk, desc_block, &mut desc) {
+        return false;
+    }
+    let count = u16::from_le_bytes([desc[desc_off], desc[desc_off + 1]]);
+    let count = count.saturating_add(1);
+    desc[desc_off..desc_off + 2].copy_from_slice(&count.to_le_bytes());
+    write_block(disk, desc_block, &desc)
+}
+
+fn inode_alloc(disk: usize, geo: &Geometry) -> Option<(u32, u32)> {
+    for g in 0..geo.groups {
+        if let Some(bit) = bitmap_alloc_group(disk, geo, g, true) {
+            let ino = g * geo.inodes_per_group + bit + 1;
+            return Some((ino, g));
+        }
+    }
+    None
+}
+
+fn block_alloc(disk: usize, geo: &Geometry) -> Option<(u32, u32)> {
+    for g in 0..geo.groups {
+        if let Some(bit) = bitmap_alloc_group(disk, geo, g, false) {
+            let block = group_first_block(geo, g) + bit;
+            return Some((block, g));
+        }
+    }
+    None
+}
+
+fn block_free(disk: usize, geo: &Geometry, block: u32) -> bool {
+    let g = group_of_block(geo, block);
+    let bit = block - group_first_block(geo, g);
+    bitmap_free_group(disk, geo, g, bit, false)
+}
+
+fn inode_free(disk: usize, geo: &Geometry, ino: u32) -> bool {
+    let g = (ino - 1) / geo.inodes_per_group;
+    let bit = (ino - 1) % geo.inodes_per_group;
+    bitmap_free_group(disk, geo, g, bit, true)
 }
 
 fn dir_lookup(disk: usize, geo: &Geometry, name: &str) -> Option<u32> {
@@ -509,8 +614,7 @@ fn free_extent_blocks(disk: usize, geo: &Geometry, inode: &[u8; 256]) -> u32 {
             inode[entry + 11],
         ]);
         for step in 0..len {
-            let bit = start + step - geo.first_data_block;
-            if bitmap_free(disk, geo, geo.block_bitmap, bit, 12) {
+            if block_free(disk, geo, start + step) {
                 freed += 1;
             }
         }
@@ -533,14 +637,12 @@ pub fn native_mkdir(path: &str) -> bool {
         let Some(parent_ino) = dir_ino_of(disk, &geo, parent) else {
             return false;
         };
-        let Some(bit) = bitmap_alloc(disk, &geo, geo.inode_bitmap, 14) else {
+        let Some((dir_ino, _)) = inode_alloc(disk, &geo) else {
             return false;
         };
-        let dir_ino = bit + 1;
-        let Some(block_bit) = bitmap_alloc(disk, &geo, geo.block_bitmap, 12) else {
+        let Some((block_no, _)) = block_alloc(disk, &geo) else {
             return false;
         };
-        let block_no = block_bit + geo.first_data_block;
         sb_free_blocks(disk, 1);
         let mut data = [0u8; BLOCK];
         data[0..4].copy_from_slice(&dir_ino.to_le_bytes());
@@ -570,7 +672,6 @@ pub fn native_mkdir(path: &str) -> bool {
         if !inode_write(disk, &geo, dir_ino, &inode) {
             return false;
         }
-        bump_desc(disk, &geo, 16, 1);
         if !insert_in(disk, &geo, parent_ino, leaf, dir_ino) {
             return false;
         }
@@ -618,15 +719,13 @@ pub fn native_unlink(path: &str, remove_dir: bool) -> bool {
             if free_extent_blocks(disk, &geo, &inode) > 0 {
                 sb_free_blocks(disk, 1);
             }
-            bump_desc(disk, &geo, 16, -1);
         } else {
             let freed = free_extent_blocks(disk, &geo, &inode);
             if freed > 0 {
                 sb_free_blocks(disk, freed);
             }
         }
-        let bit = (ino - 1) % geo.inodes_per_group;
-        let _ = bitmap_free(disk, &geo, geo.inode_bitmap, bit, 14);
+        let _ = inode_free(disk, &geo, ino);
         sb_free_inodes(disk, 1);
         inode[26..28].copy_from_slice(&0u16.to_le_bytes());
         inode[44..48].copy_from_slice(&1u32.to_le_bytes());
@@ -719,9 +818,7 @@ pub fn native_rename(old_path: &str, new_path: &str) -> bool {
             if freed > 0 {
                 sb_free_blocks(disk, freed);
             }
-            let bit = (existing - 1) % geo.inodes_per_group;
-            let _ = bitmap_free(disk, &geo, geo.inode_bitmap, bit, 14);
-            bump_desc(disk, &geo, 16, -1);
+            let _ = inode_free(disk, &geo, existing);
             if !remove_in(disk, &geo, new_pino, new_leaf) {
                 return false;
             }
@@ -941,8 +1038,7 @@ pub fn truncate(path: &str) {
             inode[entry + 11],
         ]);
         for step in 0..len {
-            let bit = start + step - geo.first_data_block;
-            if bitmap_free(disk, &geo, geo.block_bitmap, bit, 12) {
+            if block_free(disk, &geo, start + step) {
                 freed += 1;
             }
         }
@@ -983,10 +1079,9 @@ pub fn native_create(path: &str) -> bool {
             return false;
         };
         let _ = parent_ino;
-        let Some(bit) = bitmap_alloc(geo.disk, &geo, geo.inode_bitmap, 16) else {
+        let Some((ino, _)) = inode_alloc(geo.disk, &geo) else {
             return false;
         };
-        let ino = bit + 1;
         let mut inode = [0u8; 256];
         inode[0..2].copy_from_slice(&0x81A4u16.to_le_bytes());
         inode[26..28].copy_from_slice(&1u16.to_le_bytes());
@@ -1227,11 +1322,10 @@ pub fn write(path: &str, offset: u64, buf: &[u8]) -> usize {
         let phys = match target {
             Some(phys) => phys,
             None => {
-                let Some(fresh) = bitmap_alloc(disk, &geo, geo.block_bitmap, 12) else {
+                let Some((fresh, _)) = block_alloc(disk, &geo) else {
                     log::info!("native write block exhaust {}", path);
                     break;
                 };
-                let fresh = fresh + geo.first_data_block;
                 sb_free_blocks(disk, 1);
                 let blocks_count = u32::from_le_bytes([inode[28], inode[29], inode[30], inode[31]]);
                 inode[28..32].copy_from_slice(&(blocks_count + 2).to_le_bytes());
