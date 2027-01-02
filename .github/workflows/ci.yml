@@ -40,7 +40,7 @@ jobs:
           printf "hello from fat disk\n" > DISK.TXT
           mcopy -i disk.img DISK.TXT ::/DISK.TXT
           truncate -s 8M ext4.img
-          mkfs.ext4 -F -b 1024 -I 128 -O ^metadata_csum,^64bit,^dir_index,^resize_inode ext4.img
+          mkfs.ext4 -F -b 1024 -I 128 -O ^metadata_csum,^64bit,^dir_index,^resize_inode,^has_journal ext4.img
           printf "hello from ext4\n" > EXT4.TXT
           debugfs -w -R "write EXT4.TXT TEST.TXT" ext4.img
           rustup target add x86_64-unknown-linux-musl
