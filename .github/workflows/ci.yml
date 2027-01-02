@@ -77,7 +77,7 @@ jobs:
             return 0;
           }
           HL
-          gcc -no-pie -fno-pie -static hello_glibc.c -o hello_glibc_static
+          gcc -no-pie -fno-pie -fcf-protection=none -static hello_glibc.c -o hello_glibc_static
           cat > /tmp/hello_glibc.c <<'HL'
           #include <stdio.h>
           #include <stdlib.h>
