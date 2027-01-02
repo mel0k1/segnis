@@ -48,10 +48,7 @@ jobs:
           debugfs -w -R "write MUSL.BIN MUSL.BIN" ext4.img
           rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_fs.rs -o FS.BIN
           debugfs -w -R "write FS.BIN FS.BIN" ext4.img
-          VDSO_SO=$(find target/x86_64-unknown-none/release/build -name vdso.so 2>/dev/null | head -1)
-          VDSO_OFF_HEX=$(nm -D "$VDSO_SO" 2>/dev/null | awk '$3=="__vdso_clock_gettime"{print $1}' | head -1)
-          if [ -z "$VDSO_OFF_HEX" ]; then VDSO_OFF_HEX=1020; fi
-          VDSO_CLOCK_OFF=$VDSO_OFF_HEX rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_time.rs -o TIME.BIN
+          rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_time.rs -o TIME.BIN
           debugfs -w -R "write TIME.BIN TIME.BIN" ext4.img
           rustc --edition 2021 -C opt-level=s -C debuginfo=0 -C strip=symbols -C panic=abort --target x86_64-unknown-linux-musl -C link-self-contained=yes user/musl_threads.rs -o THREADS.BIN
           debugfs -w -R "write THREADS.BIN THREADS.BIN" ext4.img
