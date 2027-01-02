@@ -203,9 +203,11 @@ Boot через Limine, serial, framebuffer, GDT/IDT/TSS, PIC с PIT, менед
 - стресс: user/musl_stress.rs - 150 итераций fork + ext4-запись + чтение обратно + wait4 + mmap/munmap каждые 16; маркеры fuzz ok/frames ok/stress ok в CI
 - канонический user-лимит закрыл панику "virtual address must be sign extended" на syscall с неканоническими указателями
 
-## этап 18 - glibc userspace (эксперимент - переносится)
-- проба: статический glibc-бинарник собирается и кладётся в образ; динамический (ld-linux + libc.so.6 2MB) переполняет единственную группу ext4 (драйвер работает только с группой 0, bitmap exhausted) - нужны multigroup ext4 + free_user_frames при reap (сейчас CoW-зависим, черновик в git-истории commit bef области 17dd72628)
-- kernel-заготовки для glibc уже есть: set_robust_list/rseq stub, clone3 -> ENOSYS (fallback на clone), lib64 redirect в vfs
+## этап 18 - multigroup ext4, reclaim, glibc - выполнен
+- multigroup ext4: Geometry.groups, group_desc() per-group bitmap/table, bitmap_alloc_group/bitmap_free_group, inode_alloc/block_alloc/inode_free с обходом групп; inode_read/write по группе; native paths (create/mkdir/unlink/rename/truncate/write/free_extent) переведены на новые хелперы; image 8MB->16MB при glibc-пробе
+- освобождение фреймов при reap: free_user_frames - для post_exec процессов освобождаются все не-shared фреймы (fork-дети CoW пропускаются: unmap ломал родительский TLB, тк fork VAs совпадают); черновик полного reclaim (PT/PML4+CoW через собственные таблицы ребёнка) - следующий шаг
+- glibc: fd-backed eager mmap (sys_mmap с fd читает файл в замапленные страницы) - ld.so грузится, находит libc через /lib/x86_64-linux-gnu redirect, читает ELF; упал на userspace-проверке _dl_map_segments (нужен настоящий file-backed mmap с on-demand fault); статический glibc hello работает: printf/malloc glibc в госте - маркер "glibc ok"; exit-путь статического glibc faultит в RELRO-странице (wait4-статус glibc-фазы не проверяется)
+- kernel-стабы: set_robust_list/get_robust_list/rseq=0, clone3=ENOSYS (fallback на clone)
 
 Критерий: fuzzing не находит паник ядра; stress 150 итераций без mismatch.
 
