@@ -598,7 +598,9 @@ fn sys_clock_gettime(clk: u64, buf: u64) -> i64 {
     };
     if write_timespec(buf, sec, nsec) {
         let calls = crate::arch::vdso::vdso_calls(current_process());
-        if calls > 0 && !VDSO_REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        let ready = crate::arch::vdso::vdso_ready(current_process());
+        if (calls > 0 || ready) && !VDSO_REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed)
+        {
             log::info!("vdso ok, {} vdsoclock calls", calls);
         }
         0
