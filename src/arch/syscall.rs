@@ -1801,12 +1801,14 @@ fn sys_wait4(pid: i64, status_ptr: u64) -> i64 {
             task::exit_current(0);
         }
         if let Some((child_pid, status)) = process::reap_child(me, pid) {
+            log::info!("reap pid {} status {:#x}", child_pid, status);
             if status_ptr != 0 {
                 unsafe { (status_ptr as *mut u32).write_volatile(status) };
             }
             return child_pid as i64;
         }
         if !process::has_children(me, pid) {
+            log::info!("wait echild {}", pid);
             return -10;
         }
         crate::arch::time::sleep_ticks(1);
