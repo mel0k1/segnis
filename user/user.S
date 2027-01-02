@@ -1333,7 +1333,37 @@ stress_parent:
     mov status(%rip), %rcx
     cmp $0, %rcx
     jne fail_stress
+    mov $57, %rax
+    syscall
+    cmp $0, %rax
+    je glibc_child
+glibc_parent:
+    mov $61, %rax
+    mov $-1, %rdi
+    lea status(%rip), %rsi
+    syscall
+    cmp $0, %rax
+    jle fail_glibc
     jmp exec_final_exit
+fail_glibc:
+    mov $1, %rax
+    mov $1, %rdi
+    lea bad_glibc(%rip), %rsi
+    mov $11, %rdx
+    syscall
+    mov $60, %rax
+    mov $51, %rdi
+    syscall
+glibc_child:
+    lea glibcpath(%rip), %rdi
+    lea glibcargv(%rip), %rsi
+    lea muslenv(%rip), %rdx
+    mov $59, %rax
+    syscall
+    mov $60, %rax
+    mov $51, %rdi
+    syscall
+fail_fuzz:
 fail_fuzz:
     mov $1, %rax
     mov $1, %rdi
@@ -2180,6 +2210,13 @@ fuzzpath:
     .asciz "/ext4/FZ.BIN"
 stresspath:
     .asciz "/ext4/STRESS.BIN"
+glibcpath:
+    .asciz "/ext4/bin/hello"
+glibcargv:
+    .quad glibcpath
+    .quad 0
+bad_glibc:
+    .ascii "bad glibc\n"
 
 fuzzargv:
     .quad fuzzpath
