@@ -363,13 +363,13 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
     if !read_block(disk, bitmap, &mut block) {
         return None;
     }
-    let total = ((geo.blocks_per_group.max(geo.inodes_per_group) as usize)
-        .min(BLOCK * 8))
-    .min(if bitmap == geo.inode_bitmap {
-        geo.inodes_per_group as usize
-    } else {
-        geo.blocks_per_group as usize
-    });
+    let total = ((geo.blocks_per_group.max(geo.inodes_per_group) as usize).min(BLOCK * 8)).min(
+        if bitmap == geo.inode_bitmap {
+            geo.inodes_per_group as usize
+        } else {
+            geo.blocks_per_group as usize
+        },
+    );
     let mut bit = 0usize;
     let mut found = None;
     while bit < total {
@@ -382,7 +382,10 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
         bit += 1;
     }
     if found.is_none() {
-        let busy = block.iter().map(|byte| byte.count_ones() as usize).sum::<usize>();
+        let busy = block
+            .iter()
+            .map(|byte| byte.count_ones() as usize)
+            .sum::<usize>();
         log::info!(
             "bitmap alloc exhausted {} busy {} head {:02x?}",
             bitmap,
@@ -391,7 +394,7 @@ fn bitmap_alloc(disk: usize, geo: &Geometry, bitmap: u32, desc_offset_free: usiz
         );
     }
     let bit = found?;
-        if !write_block(disk, bitmap, &block) {
+    if !write_block(disk, bitmap, &block) {
         return None;
     }
     let mut desc = [0u8; BLOCK];
